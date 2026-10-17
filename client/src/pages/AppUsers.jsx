@@ -138,6 +138,8 @@
 //                           <div className="user-dname">{u.displayName || '—'}</div>
 //                           <div className="user-uemail">{u.email}</div>
 //                           {u.orgName && <div className="user-org">{u.orgName}</div>}
+                          {u.isEmployee && <div className="user-org" style={{ color: 'var(--gold)' }}>Employee · uses company plan</div>}
+                          {u.orphan && <div className="user-org" style={{ color: 'var(--warning)' }}>Leftover login — safe to delete</div>}
 //                         </div>
 //                       </div>
 //                     </td>
@@ -215,20 +217,25 @@ export default function AppUsers() {
   const [selectedUser, setSelectedUser] = useState(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(null);
+  const [roleFilter, setRoleFilter] = useState('all');        // all | owners | employees
+  const [showOrphans, setShowOrphans] = useState(false);       // leftover logins from deleted employees
+  const [orphanCount, setOrphanCount] = useState(0);
+  const [planUser, setPlanUser] = useState(null);              // user whose plan is being edited
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch('/api/users');
+      const res = await apiFetch(`/api/users${showOrphans ? '?includeOrphans=1' : ''}`);
       const d = await res.json();
       setUsers(d.users || []);
       setTotal(d.total || 0);
+      setOrphanCount(d.orphanCount || 0);
     } catch (e) {
       console.error(e);
     } finally {
       setLoading(false);
     }
-  }, [apiFetch]);
+  }, [apiFetch, showOrphans]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -269,7 +276,10 @@ export default function AppUsers() {
   };
 
   const deleteUser = async (u) => {
-    const ok = window.confirm(`Delete ${u.email || u.name || u.uid}? This is permanent.`);
+    const extra = u.isEmployee
+      ? '\n\nThey will also be removed from their company\'s chats, leads, customers, tasks and file shares.'
+      : (u.role === 'employee' || u.orphan ? '' : '\n\nThis also deletes ALL of this company\'s employees (logins and data).');
+    const ok = window.confirm(`Delete ${u.email || u.name || u.uid}? This is permanent.${extra}`);
     if (!ok) return;
 
     setActionLoading(u.uid);
@@ -288,6 +298,8 @@ export default function AppUsers() {
   const visible = users
     .filter(u => {
       if (planFilter !== 'all' && u.plan !== planFilter) return false;
+      if (roleFilter === 'owners' && u.isEmployee) return false;
+      if (roleFilter === 'employees' && !u.isEmployee) return false;
       if (search) {
         const q = search.toLowerCase();
         return (
@@ -320,6 +332,17 @@ export default function AppUsers() {
         <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
       </div>
 
+      {(orphanCount > 0 || showOrphans) && (
+        <div className="card" style={{ padding: '10px 14px', marginBottom: 12, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '0.85rem', color: 'var(--text-2)' }}>
+            {orphanCount} leftover login{orphanCount === 1 ? '' : 's'} (deleted employees / accounts with no profile) {showOrphans ? 'shown' : 'hidden'}.
+          </span>
+          <button className="btn btn-ghost btn-sm" onClick={() => setShowOrphans(v => !v)}>
+            {showOrphans ? 'Hide them' : 'Show & clean up'}
+          </button>
+        </div>
+      )}
+
       <div className="users-toolbar">
         <input
           className="input search-input"
@@ -336,6 +359,13 @@ export default function AppUsers() {
               onClick={() => setPlanFilter(p)}
             >
               {p.charAt(0).toUpperCase() + p.slice(1)}
+            </button>
+          ))}
+        </div>
+        <div className="plan-filters">
+          {[['all', 'Everyone'], ['owners', 'Companies'], ['employees', 'Employees']].map(([k, label]) => (
+            <button key={k} className={`filter-tab${roleFilter === k ? ' active' : ''}`} onClick={() => setRoleFilter(k)}>
+              {label}
             </button>
           ))}
         </div>
@@ -367,8 +397,10 @@ export default function AppUsers() {
                   <th>User</th>
                   <th>Plan</th>
                   <th>Cycle</th>
+                  <th>Expires</th>
                   <th>Tokens Used</th>
                   <th>Usage</th>
+                  <th>Images</th>
                   <th>Add-on Left</th>
                   <th>Last Reset</th>
                   <th>Last Sign-in</th>
@@ -391,8 +423,16 @@ export default function AppUsers() {
                         </div>
                       </div>
                     </td>
-                    <td><span className={`badge badge-${u.plan}`}>{u.plan}</span></td>
+                    <td>
+                      <span className={`badge badge-${u.plan}`}>{u.plan}</span>
+                      {u.specialPlan && <div className="user-org" style={{ color: 'var(--gold)' }}>★ {u.specialPlan}</div>}
+                      {u.planSource === 'admin' && <div className="user-org">set by admin</div>}
+                      {u.planExpired && <div className="user-org" style={{ color: 'var(--danger)' }}>plan expired</div>}
+                    </td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>{u.cycle}</td>
+                    <td style={{ fontSize: '0.8rem', color: 'var(--text-2)', whiteSpace: 'nowrap' }}>
+                      {u.plan === 'basic' && !u.planExpiresAt ? '—' : (u.planExpiresAt ? new Date(u.planExpiresAt).toLocaleDateString() : 'never')}
+                    </td>
                     <td>
                       <div className="token-cell">
                         <span className="token-used">{fmtTokens(u.tokensUsed)}</span>
@@ -411,6 +451,9 @@ export default function AppUsers() {
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-2)', width: 32 }}>{u.usagePct}%</span>
                       </div>
                     </td>
+                    <td style={{ fontSize: '0.8rem', color: 'var(--text-2)', whiteSpace: 'nowrap' }}>
+                      {u.imageLimit > 0 ? `${u.imagesUsed || 0} / ${u.imageLimit}` : '—'}
+                    </td>
                     <td>
                       <span style={{ color: u.addonLeft > 0 ? 'var(--gold)' : 'var(--text-3)', fontSize: '0.85rem', fontWeight: u.addonLeft > 0 ? 600 : 400 }}>
                         {u.addonLeft > 0 ? `+${fmtTokens(u.addonLeft)}` : '—'}
@@ -426,6 +469,15 @@ export default function AppUsers() {
                         >
                           View
                         </button>
+                        {!u.isEmployee && !u.orphan && (
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setPlanUser(u)}
+                            style={{ borderColor: 'var(--gold)', color: 'var(--gold)' }}
+                          >
+                            Plan
+                          </button>
+                        )}
                         <button
                           className="btn btn-ghost btn-sm"
                           onClick={() => toggleRestrict(u)}
@@ -518,10 +570,15 @@ export default function AppUsers() {
                   ]} />
 
                   <InfoBox title="Subscription" rows={[
-                    ['Plan', selectedUser.subscription?.plan || selectedUser.plan || 'basic'],
-                    ['Cycle', selectedUser.subscription?.cycle || selectedUser.cycle || 'monthly'],
-                    ['Active', String(!!selectedUser.subscription?.active)],
-                    ['Expires at', selectedUser.subscription?.expiresAt ? String(selectedUser.subscription.expiresAt) : '—'],
+                    ['Plan', selectedUser.plan || 'basic'],
+                    ['Special plan', selectedUser.specialPlan || '—'],
+                    ['Cycle', selectedUser.cycle || 'monthly'],
+                    ['Set by', selectedUser.planSource === 'admin' ? 'Admin panel' : (selectedUser.planSource || '—')],
+                    ['Active', String(!selectedUser.planExpired)],
+                    ['Expires at', selectedUser.planExpiresAt ? new Date(selectedUser.planExpiresAt).toLocaleString() : 'never'],
+                    ['Custom AI tokens', selectedUser.customLimits?.aiTokens ?? 'plan default'],
+                    ['Custom images', selectedUser.customLimits?.images ?? 'plan default'],
+                    ['Images used', `${selectedUser.imagesUsed || 0} / ${selectedUser.imageLimit || 0}`],
                   ]} />
 
                   <InfoBox title="Usage" rows={[
@@ -558,6 +615,15 @@ export default function AppUsers() {
                 </div>
 
                 <div style={{ display: 'flex', gap: 10, marginTop: 18, flexWrap: 'wrap' }}>
+                  {!selectedUser.isEmployee && !selectedUser.orphan && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setPlanUser(selectedUser)}
+                      style={{ borderColor: 'var(--gold)', color: 'var(--gold)' }}
+                    >
+                      Manage plan
+                    </button>
+                  )}
                   <button
                     className="btn btn-ghost btn-sm"
                     onClick={() => toggleRestrict(selectedUser)}
@@ -579,6 +645,135 @@ export default function AppUsers() {
           </div>
         </div>
       ) : null}
+
+      {planUser && (
+        <PlanModal
+          user={planUser}
+          apiFetch={apiFetch}
+          onClose={() => setPlanUser(null)}
+          onSaved={async () => {
+            const uid = planUser.uid;
+            setPlanUser(null);
+            await load();
+            if (selectedUser?.uid === uid) await openDetails(uid);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// Manually set a company's plan: tier, optional special-plan name, expiry, and its own AI token / image
+// limits. Saved to users/{uid}.subscription — the app and the payment server pick it up immediately.
+function PlanModal({ user, apiFetch, onClose, onSaved }) {
+  const [plan, setPlan] = useState(user.plan || 'basic');
+  const [cycle, setCycle] = useState(user.cycle || 'monthly');
+  const [special, setSpecial] = useState(user.specialPlan || '');
+  const [expiry, setExpiry] = useState(user.planExpiresAt ? user.planExpiresAt.slice(0, 10) : '');
+  const [aiTokens, setAiTokens] = useState(user.customLimits?.aiTokens ?? '');
+  const [images, setImages] = useState(user.customLimits?.images ?? '');
+  const [note, setNote] = useState(user.planNote || '');
+  const [resetUsage, setResetUsage] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const call = async (method, body) => {
+    setSaving(true); setError('');
+    try {
+      const res = await apiFetch(`/api/users/${user.uid}/plan`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setError(d.error || 'Could not save.'); return; }
+      await onSaved();
+    } catch (e) {
+      setError(e.message || 'Network error.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const save = () => call('PUT', {
+    plan, cycle,
+    specialPlanName: special.trim(),
+    expiresAt: expiry || null,
+    aiTokenLimit: aiTokens === '' ? null : Number(aiTokens),
+    imageLimit: images === '' ? null : Number(images),
+    note: note.trim(),
+    resetUsage,
+  });
+
+  const label = { display: 'block', fontSize: '0.78rem', color: 'var(--text-2)', marginBottom: 4, marginTop: 12 };
+  const hint = { fontSize: '0.72rem', color: 'var(--text-3)', marginTop: 3 };
+
+  return (
+    <div className="modal-overlay" onClick={onClose} style={{ zIndex: 10000 }}>
+      <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520, maxHeight: '92vh', overflow: 'auto' }}>
+        <div className="modal-header">
+          <div>
+            <div className="modal-title">Manage plan</div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>{user.orgName || user.name || user.email}</div>
+          </div>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+
+        <label style={label}>Plan (which features it unlocks)</label>
+        <div className="plan-filters">
+          {['basic', 'standard', 'premium'].map(p => (
+            <button key={p} className={`filter-tab${plan === p ? ' active' : ''}`} onClick={() => setPlan(p)}>
+              {p.charAt(0).toUpperCase() + p.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        <label style={label}>Billing cycle</label>
+        <select className="input" value={cycle} onChange={e => setCycle(e.target.value)}>
+          <option value="monthly">Monthly</option>
+          <option value="annual">Annual</option>
+        </select>
+
+        <label style={label}>Special plan name (optional)</label>
+        <input className="input" value={special} maxLength={60} placeholder="e.g. Enterprise Gold" onChange={e => setSpecial(e.target.value)} />
+        <div style={hint}>A label for a custom deal. It behaves as the plan chosen above, plus the custom limits below.</div>
+
+        <label style={label}>Plan expires on</label>
+        <input className="input" type="date" value={expiry} onChange={e => setExpiry(e.target.value)} />
+        <div style={hint}>Leave empty for no expiry. When it passes, the company drops back to Basic and the custom limits stop applying.</div>
+
+        <label style={label}>AI tokens per month (this company only)</label>
+        <input className="input" type="number" min="0" step="1" value={aiTokens} placeholder="plan default" onChange={e => setAiTokens(e.target.value)} />
+
+        <label style={label}>Image Studio — max images per month (this company only)</label>
+        <input className="input" type="number" min="0" step="1" value={images} placeholder="plan default" onChange={e => setImages(e.target.value)} />
+        <div style={hint}>The organisation's image threshold, shared by its admin and employees. 0 = Image Studio can't generate.</div>
+
+        <label style={label}>Internal note (not shown to the company)</label>
+        <input className="input" value={note} maxLength={300} onChange={e => setNote(e.target.value)} />
+
+        <label style={{ ...label, display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+          <input type="checkbox" checked={resetUsage} onChange={e => setResetUsage(e.target.checked)} />
+          Also reset this month's token and image usage to 0
+        </label>
+
+        {error && <div className="pricing-status error" style={{ marginTop: 12 }}>✗ {error}</div>}
+
+        <div style={{ display: 'flex', gap: 8, marginTop: 18, justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={saving}
+            style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+            onClick={() => window.confirm('Put this company back on the free Basic plan and clear its custom limits?') && call('DELETE')}
+          >
+            Reset to Basic
+          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-ghost btn-sm" onClick={onClose} disabled={saving}>Cancel</button>
+            <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save plan'}</button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

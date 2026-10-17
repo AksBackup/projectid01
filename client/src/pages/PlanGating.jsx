@@ -15,7 +15,11 @@ const SCREENS = [
   { key: 'sales',         label: 'Sales Pipeline',  cat: 'Business',        icon: '📈', desc: 'Deals, pipeline & revenue' },
   // Operations
   { key: 'projects',      label: 'Projects',        cat: 'Operations',      icon: '📁', desc: 'Manage all your projects' },
+  { key: 'products',      label: 'Products',        cat: 'Operations',      icon: '📦', desc: 'Group leads, customers & projects by product' },
   { key: 'tasks',         label: 'Tasks',           cat: 'Operations',      icon: '✅', desc: 'Track and assign tasks' },
+  { key: 'calendar',      label: 'Calendar',        cat: 'Operations',      icon: '📅', desc: 'Events & reminders' },
+  { key: 'notes',         label: 'Notes',           cat: 'Operations',      icon: '📝', desc: 'Personal & shared notes' },
+  { key: 'file_sharing',  label: 'File Sharing',    cat: 'Communication',   icon: '📤', desc: 'Send files to teammates' },
   { key: 'employees',     label: 'Employees',       cat: 'Operations',      icon: '🪪', desc: 'Team members (count gated by limit)' },
   // Communication
   { key: 'email',         label: 'Email',           cat: 'Communication',   icon: '✉️',  desc: 'Compose & send business emails' },

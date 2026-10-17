@@ -226,275 +226,280 @@
 // });
 
 // module.exports = router;
+// ═══════════════════════════════════════════════════════════════════════════
+//  LIVE ROUTES (everything above is the old commented-out version, kept for reference)
+// ═══════════════════════════════════════════════════════════════════════════
 const express = require('express');
 const router = express.Router();
 const requireAuth = require('../middleware/auth');
 const admin = require('../firebase');
+const { purgeEmployee } = require('../services/employeeCleanup');
 
 router.use(requireAuth);
 
-const ALLOC = {
-  basic: { monthly: 10000, annual: 10000 },
-  standard: { monthly: 50000, annual: 55000 },
-  premium: { monthly: 100000, annual: 105000 },
-};
+const db = () => admin.firestore();
+const PLANS = ['basic', 'standard', 'premium'];
+const CYCLES = ['monthly', 'annual'];
 
-async function getUserBundle(uid) {
-  const db = admin.firestore();
+const TOKEN_FALLBACK = { basic_tokens_limit: 10000, standard_tokens_limit: 50000, premium_tokens_limit: 200000 };
+const IMAGE_FALLBACK = { basic_images: 0, standard_images: 20, premium_images: 100 };
 
-  const [authUser, userSnap, aiSnap] = await Promise.all([
-    admin.auth().getUser(uid),
-    db.collection('users').doc(uid).get(),
-    db.collection('users').doc(uid).collection('ai').doc('usage').get(),
+// Same limit tables the payment server enforces (ai_limits/config + config/ai_limits), not a hard-coded copy.
+async function getLimits() {
+  const [t, i] = await Promise.all([
+    db().collection('ai_limits').doc('config').get().catch(() => null),
+    db().collection('config').doc('ai_limits').get().catch(() => null),
   ]);
+  return {
+    tokens: { ...TOKEN_FALLBACK, ...(t && t.exists ? t.data() : {}) },
+    images: { ...IMAGE_FALLBACK, ...(i && i.exists ? i.data() : {}) },
+  };
+}
 
-  const userData = userSnap.exists ? userSnap.data() : {};
-  const aiData = aiSnap.exists ? aiSnap.data() : {};
-  const subData = userData?.subscription || {};
+const toDate = (v) => (v && typeof v.toDate === 'function' ? v.toDate() : (v ? new Date(v) : null));
 
-  const plan = subData.plan || userData?.plan || 'basic';
-  const cycle = subData.cycle || userData?.billingCycle || 'monthly';
-  const allocation = ALLOC[plan]?.[cycle] || 10000;
+// The plan an organisation is on RIGHT NOW (an expired / inactive paid plan counts as basic,
+// exactly like the app and the payment server do), plus any admin-set special plan + custom limits.
+function effectiveSub(u) {
+  const s = u.subscription || {};
+  const stored = PLANS.includes(s.plan) ? s.plan : (PLANS.includes(u.plan) ? u.plan : 'basic');
+  const expiresAt = toDate(s.expiresAt);
+  const hasSub = !!u.subscription;
+  const expired = stored !== 'basic' && hasSub &&
+    (s.active !== true || (expiresAt && expiresAt.getTime() <= Date.now()));
+  const num = (v) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v));
+  return {
+    plan: expired ? 'basic' : stored,
+    storedPlan: stored,
+    cycle: CYCLES.includes(s.cycle) ? s.cycle : (u.billingCycle || 'monthly'),
+    expiresAt: expiresAt ? expiresAt.toISOString() : null,
+    expired: !!expired,
+    active: s.active === true,
+    special: s.specialPlanName || '',
+    source: s.source || (hasSub && stored !== 'basic' ? 'payment' : ''),
+    note: s.adminNote || '',
+    custom: { aiTokens: num(s.customLimits?.aiTokens), images: num(s.customLimits?.images) },
+  };
+}
 
-  const tokensUsed = aiData.tokensUsedThisMonth ?? aiData.tokensUsedToday ?? 0;
-  const addonLeft = aiData.addonTokensLeft ?? aiData.addonCreditsLeft ?? 0;
-  const lastReset = aiData.lastResetMonth ?? '';
-  const tokensLeft = Math.max(0, allocation - tokensUsed);
-  const usagePct = allocation > 0 ? Math.min(100, Math.round((tokensUsed / allocation) * 100)) : 0;
+function tokenAllocation(sub, limits) {
+  if (sub.custom.aiTokens !== null && !sub.expired) return sub.custom.aiTokens;
+  const base = limits.tokens[`${sub.plan}_tokens_limit`] ?? limits.tokens.basic_tokens_limit;
+  if (sub.cycle === 'annual' && sub.plan === 'standard') return Math.floor(base * 1.1);
+  if (sub.cycle === 'annual' && sub.plan === 'premium') return Math.floor(base * 1.05);
+  return Number(base) || 0;
+}
+
+function imageAllocation(sub, limits) {
+  if (sub.custom.images !== null && !sub.expired) return sub.custom.images;
+  return Number(limits.images[`${sub.plan}_images`]) || 0;
+}
+
+// Plan + usage of one ORGANISATION (an owner's doc).
+async function orgParts(uid, userData, limits) {
+  const aiSnap = await db().collection('users').doc(uid).collection('ai').doc('usage').get().catch(() => null);
+  const ai = aiSnap && aiSnap.exists ? aiSnap.data() : {};
+  const sub = effectiveSub(userData);
+  const allocation = tokenAllocation(sub, limits);
+  const tokensUsed = ai.tokensUsedThisMonth ?? ai.tokensUsedToday ?? 0;
+  const imageLimit = imageAllocation(sub, limits);
+  return {
+    ai, sub, allocation, tokensUsed,
+    tokensLeft: Math.max(0, allocation - tokensUsed),
+    addonLeft: userData.addonTokens ?? ai.addonTokensLeft ?? ai.addonCreditsLeft ?? 0,
+    usagePct: allocation > 0 ? Math.min(100, Math.round((tokensUsed / allocation) * 100)) : 0,
+    lastReset: ai.lastResetMonth ?? '',
+    imagesUsed: ai.imageGensThisMonth ?? 0,
+    imageLimit,
+  };
+}
+
+// One row, used by both the list and the details view. `ownerCache` avoids re-reading a company
+// once per employee.
+async function buildRow(uid, authUser, limits, ownerCache) {
+  const snap = await db().collection('users').doc(uid).get();
+  const hasProfile = snap.exists;
+  const u = hasProfile ? snap.data() : {};
+  const role = u.role || (hasProfile ? 'user' : '');
+  const isEmployee = role === 'employee' && !!u.adminId;
+
+  let orphan = !hasProfile;
+  let parts; let ownerData = u; let orgName = u.organizationName || u.orgName || u.companyName || '';
+  if (isEmployee) {
+    if (!ownerCache.has(u.adminId)) {
+      ownerCache.set(u.adminId, (async () => {
+        const o = await db().collection('users').doc(u.adminId).get();
+        return o.exists ? { data: o.data(), parts: await orgParts(u.adminId, o.data(), limits) } : null;
+      })());
+    }
+    const owner = await ownerCache.get(u.adminId);
+    // An "employee" whose company, or whose record inside that company, no longer exists is a leftover.
+    const rec = owner ? await db().collection('users').doc(u.adminId).collection('employees').doc(uid).get() : null;
+    if (!owner || !rec.exists) orphan = true;
+    ownerData = owner ? owner.data : {};
+    parts = owner ? owner.parts : await orgParts(uid, u, limits);
+    orgName = orgName || ownerData.organizationName || '';
+  } else {
+    parts = await orgParts(uid, u, limits);
+  }
 
   return {
-    uid: authUser.uid,
+    uid,
     email: authUser.email || '',
-    name: userData.name || authUser.displayName || '',
     displayName: authUser.displayName || '',
     photoURL: authUser.photoURL || '',
     disabled: !!authUser.disabled,
-    createdAt: authUser.metadata.creationTime || '',
-    lastSignIn: authUser.metadata.lastSignInTime || '',
+    createdAt: authUser.metadata?.creationTime || authUser.createdAt || '',
+    lastSignIn: authUser.metadata?.lastSignInTime || authUser.lastSignIn || '',
     providerData: authUser.providerData || [],
 
-    organizationName: userData.organizationName || userData.orgName || userData.companyName || '',
-    role: userData.role || 'user',
+    name: u.name || authUser.displayName || '',
+    avatarUrl: u.avatarUrl || authUser.photoURL || '',
+    orgName,
+    organizationName: orgName,
+    role: role || 'user',
+    adminId: u.adminId || '',
+    isEmployee,
+    hasProfile,
+    orphan,
 
+    plan: parts.sub.plan,
+    cycle: parts.sub.cycle,
+    specialPlan: parts.sub.special,
+    planSource: parts.sub.source,
+    planExpiresAt: parts.sub.expiresAt,
+    planExpired: parts.sub.expired,
+    customLimits: parts.sub.custom,
+    planNote: parts.sub.note,
+
+    allocation: parts.allocation,
+    tokensUsed: parts.tokensUsed,
+    tokensLeft: parts.tokensLeft,
+    addonLeft: parts.addonLeft,
+    usagePct: parts.usagePct,
+    lastReset: parts.lastReset,
+    imagesUsed: parts.imagesUsed,
+    imageLimit: parts.imageLimit,
+
+    restricted: !!u.restricted,
+    restrictionReason: u.restrictionReason || '',
+    _raw: u,
+    _ai: parts.ai,
+  };
+}
+
+async function getUserBundle(uid) {
+  const [authUser, limits] = await Promise.all([admin.auth().getUser(uid), getLimits()]);
+  const row = await buildRow(uid, authUser, limits, new Map());
+  const { _raw, _ai, ...rest } = row;
+  return {
+    ...rest,
     subscription: {
-      active: userData?.subscription?.active ?? false,
-      cycle,
-      expiresAt: userData?.subscription?.expiresAt || null,
-      plan,
+      active: !row.planExpired,
+      cycle: row.cycle,
+      expiresAt: row.planExpiresAt,
+      plan: row.plan,
+      specialPlan: row.specialPlan,
+      source: row.planSource,
     },
-
-    firestore: userData,
-    ai: aiData,
-
-    plan,
-    cycle,
-    allocation,
-    tokensUsed,
-    tokensLeft,
-    addonLeft,
-    usagePct,
-    lastReset,
-    restricted: !!userData.restricted,
-    restrictionReason: userData.restrictionReason || '',
+    firestore: _raw,
+    ai: _ai,
   };
 }
 
 // GET /api/users/debug
 router.get('/debug', async (req, res) => {
   const results = { auth: null, firestore: null, errors: [] };
-
   try {
     const list = await admin.auth().listUsers(5);
-    results.auth = {
-      ok: true,
-      count: list.users.length,
-      sample: list.users.map(u => ({ uid: u.uid, email: u.email })),
-    };
-  } catch (err) {
-    results.auth = { ok: false };
-    results.errors.push(`Auth: ${err.message}`);
-  }
-
+    results.auth = { ok: true, count: list.users.length, sample: list.users.map(u => ({ uid: u.uid, email: u.email })) };
+  } catch (err) { results.auth = { ok: false }; results.errors.push(`Auth: ${err.message}`); }
   try {
-    const snap = await admin.firestore().collection('users').limit(3).get();
-    results.firestore = {
-      ok: true,
-      docCount: snap.size,
-      ids: snap.docs.map(d => d.id),
-    };
-  } catch (err) {
-    results.firestore = { ok: false };
-    results.errors.push(`Firestore: ${err.message}`);
-  }
-
+    const snap = await db().collection('users').limit(3).get();
+    results.firestore = { ok: true, docCount: snap.size, ids: snap.docs.map(d => d.id) };
+  } catch (err) { results.firestore = { ok: false }; results.errors.push(`Firestore: ${err.message}`); }
   res.json(results);
 });
 
 // GET /api/users
+//   Leftover logins (Auth users with no app profile, or "employees" whose company / employee record is
+//   gone — e.g. employees deleted before the full clean-up existed) are HIDDEN by default so they stop
+//   cluttering the list. ?includeOrphans=1 shows them (flagged `orphan`) so they can be purged.
 router.get('/', async (req, res) => {
   try {
-    const db = admin.firestore();
-
+    const includeOrphans = req.query.includeOrphans === '1';
     let authList;
-    try {
-      authList = await admin.auth().listUsers(1000);
-    } catch (authErr) {
+    try { authList = await admin.auth().listUsers(1000); }
+    catch (authErr) {
       console.error('Firebase Auth listUsers failed:', authErr.message);
-      return res.status(500).json({
-        error: `Firebase Auth error: ${authErr.message}`,
-      });
+      return res.status(500).json({ error: `Firebase Auth error: ${authErr.message}` });
     }
+    if (!authList.users.length) return res.json({ users: [], total: 0, orphanCount: 0 });
 
-    const authMap = {};
-    authList.users.forEach(u => {
-      authMap[u.uid] = {
-        uid: u.uid,
-        email: u.email || '',
-        displayName: u.displayName || '',
-        photoURL: u.photoURL || '',
-        disabled: !!u.disabled,
-        createdAt: u.metadata.creationTime,
-        lastSignIn: u.metadata.lastSignInTime,
-      };
-    });
-
-    const userIds = Object.keys(authMap);
-    if (userIds.length === 0) {
-      return res.json({ users: [], total: 0 });
-    }
-
-    const users = [];
+    const limits = await getLimits();
+    const ownerCache = new Map();
+    const rows = [];
     const BATCH = 20;
-
-    for (let i = 0; i < userIds.length; i += BATCH) {
-      const batch = userIds.slice(i, i + BATCH);
-
-      await Promise.all(batch.map(async uid => {
-        try {
-          const [userSnap, aiSnap] = await Promise.all([
-            db.collection('users').doc(uid).get(),
-            db.collection('users').doc(uid).collection('ai').doc('usage').get(),
-          ]);
-
-          const userData = userSnap.data() || {};
-          const aiData = aiSnap.data() || {};
-          const subData = userData.subscription || {};
-
-          const plan = subData.plan || userData.plan || 'basic';
-          const cycle = subData.cycle || userData.billingCycle || 'monthly';
-          const allocation = ALLOC[plan]?.[cycle] || 10000;
-          const tokensUsed = aiData.tokensUsedThisMonth ?? aiData.tokensUsedToday ?? 0;
-          const addonLeft = aiData.addonTokensLeft ?? aiData.addonCreditsLeft ?? 0;
-          const lastReset = aiData.lastResetMonth ?? '';
-          const tokensLeft = Math.max(0, allocation - tokensUsed);
-          const usagePct = allocation > 0
-            ? Math.min(100, Math.round((tokensUsed / allocation) * 100))
-            : 0;
-
-          users.push({
-            ...authMap[uid],
-
-            name: userData.name || authMap[uid].displayName || '',
-            avatarUrl: userData.avatarUrl || authMap[uid].photoURL || '',
-            orgName: userData.organizationName || userData.orgName || userData.companyName || '',
-
-            plan,
-            cycle,
-
-            allocation,
-            tokensUsed,
-            tokensLeft,
-            addonLeft,
-            usagePct,
-            lastReset,
-
-            restricted: !!userData.restricted,
-            restrictionReason: userData.restrictionReason || '',
-          });
-        } catch (docErr) {
-          console.warn(`Firestore read failed for ${uid}:`, docErr.message);
-
-          users.push({
-            ...authMap[uid],
-            name: authMap[uid].displayName || '',
-            avatarUrl: authMap[uid].photoURL || '',
-            orgName: '',
-            plan: 'basic',
-            cycle: 'monthly',
-            allocation: 10000,
-            tokensUsed: 0,
-            tokensLeft: 10000,
-            addonLeft: 0,
-            usagePct: 0,
-            lastReset: '',
-            restricted: false,
-            restrictionReason: '',
+    for (let i = 0; i < authList.users.length; i += BATCH) {
+      await Promise.all(authList.users.slice(i, i + BATCH).map(async (au) => {
+        try { rows.push(await buildRow(au.uid, au, limits, ownerCache)); }
+        catch (e) {
+          console.warn(`Row build failed for ${au.uid}:`, e.message);
+          rows.push({
+            uid: au.uid, email: au.email || '', displayName: au.displayName || '', photoURL: au.photoURL || '',
+            disabled: !!au.disabled, createdAt: au.metadata.creationTime, lastSignIn: au.metadata.lastSignInTime,
+            name: au.displayName || '', orgName: '', role: 'user', hasProfile: false, orphan: true,
+            plan: 'basic', cycle: 'monthly', allocation: 0, tokensUsed: 0, tokensLeft: 0, addonLeft: 0,
+            usagePct: 0, lastReset: '', imagesUsed: 0, imageLimit: 0, restricted: false, restrictionReason: '',
           });
         }
       }));
     }
 
+    const orphanCount = rows.filter(r => r.orphan).length;
+    const users = rows
+      .filter(r => includeOrphans || !r.orphan)
+      .map(({ _raw, _ai, ...r }) => r);
+
     const RANK = { premium: 0, standard: 1, basic: 2 };
     users.sort((a, b) =>
       (RANK[a.plan] ?? 3) - (RANK[b.plan] ?? 3) ||
-      new Date(b.createdAt) - new Date(a.createdAt)
-    );
+      new Date(b.createdAt) - new Date(a.createdAt));
 
-    res.json({ users, total: users.length });
+    res.json({ users, total: users.length, orphanCount });
   } catch (err) {
     console.error('Users route error:', err);
     res.status(500).json({ error: err.message });
   }
 });
 
-// GET /api/users/stats
+// GET /api/users/stats  (orphans and employees are not customers, so they are not counted)
 router.get('/stats', async (req, res) => {
   try {
-    const db = admin.firestore();
-
     let authList;
-    try {
-      authList = await admin.auth().listUsers(1000);
-    } catch (authErr) {
-      return res.json({ total: 0, basic: 0, standard: 0, premium: 0, mrr: 0, totalTokensUsed: 0 });
-    }
+    try { authList = await admin.auth().listUsers(1000); }
+    catch (authErr) { return res.json({ total: 0, basic: 0, standard: 0, premium: 0, mrr: 0, totalTokensUsed: 0 }); }
 
-    const uids = authList.users.map(u => u.uid);
-    let basic = 0, standard = 0, premium = 0, totalTokensUsed = 0;
+    let basic = 0, standard = 0, premium = 0, totalTokensUsed = 0, total = 0;
     const BATCH = 20;
-
-    for (let i = 0; i < uids.length; i += BATCH) {
-      await Promise.all(uids.slice(i, i + BATCH).map(async uid => {
+    for (let i = 0; i < authList.users.length; i += BATCH) {
+      await Promise.all(authList.users.slice(i, i + BATCH).map(async (au) => {
         try {
-          const [userSnap, aiSnap] = await Promise.all([
-            db.collection('users').doc(uid).get(),
-            db.collection('users').doc(uid).collection('ai').doc('usage').get(),
-          ]);
-
-          const userData = userSnap.data() || {};
-          const subData = userData.subscription || {};
-          const plan = subData.plan || userData.plan || 'basic';
-
-          if (plan === 'premium') premium++;
-          else if (plan === 'standard') standard++;
+          const snap = await db().collection('users').doc(au.uid).get();
+          if (!snap.exists) return;                         // leftover login
+          const u = snap.data();
+          if (u.role === 'employee') return;                // belongs to a company, not a customer
+          total++;
+          const sub = effectiveSub(u);
+          if (sub.plan === 'premium') premium++;
+          else if (sub.plan === 'standard') standard++;
           else basic++;
-
-          const ai = aiSnap.data() || {};
+          const ai = (await db().collection('users').doc(au.uid).collection('ai').doc('usage').get()).data() || {};
           totalTokensUsed += ai.tokensUsedThisMonth ?? ai.tokensUsedToday ?? 0;
-        } catch {
-          basic++;
-        }
+        } catch { basic++; total++; }
       }));
     }
-
-    res.json({
-      total: uids.length,
-      basic,
-      standard,
-      premium,
-      mrr: (standard * 499) + (premium * 999),
-      totalTokensUsed,
-    });
+    res.json({ total, basic, standard, premium, mrr: (standard * 499) + (premium * 999), totalTokensUsed });
   } catch (err) {
     console.error('Stats route error:', err.message);
     res.status(500).json({ error: err.message });
@@ -504,8 +509,7 @@ router.get('/stats', async (req, res) => {
 // GET /api/users/:uid
 router.get('/:uid', async (req, res) => {
   try {
-    const user = await getUserBundle(req.params.uid);
-    res.json({ user });
+    res.json({ user: await getUserBundle(req.params.uid) });
   } catch (err) {
     console.error('User details error:', err.message);
     res.status(500).json({ error: err.message });
@@ -517,19 +521,13 @@ router.patch('/:uid/restrict', async (req, res) => {
   try {
     const { restricted, reason = '' } = req.body;
     const uid = req.params.uid;
-    const db = admin.firestore();
-
-    await admin.auth().updateUser(uid, {
-      disabled: !!restricted,
-    });
-
-    await db.collection('users').doc(uid).set({
+    await admin.auth().updateUser(uid, { disabled: !!restricted });
+    await db().collection('users').doc(uid).set({
       restricted: !!restricted,
       restrictionReason: reason,
       restrictedAt: restricted ? admin.firestore.FieldValue.serverTimestamp() : null,
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     }, { merge: true });
-
     res.json({ ok: true, uid, restricted: !!restricted });
   } catch (err) {
     console.error('Restrict user error:', err.message);
@@ -537,30 +535,136 @@ router.patch('/:uid/restrict', async (req, res) => {
   }
 });
 
+// ── PUT /api/users/:uid/plan ───────────────────────────────────────────────
+// Manually set a company's plan. Writes the SAME users/{uid}.subscription object the app and the
+// payment server already read, so it takes effect immediately everywhere:
+//   plan            basic | standard | premium  (which features/limits tier it behaves as)
+//   specialPlanName optional label for a custom/"special" plan, e.g. "Enterprise Gold"
+//   expiresAt       ISO date, or empty = never expires
+//   aiTokenLimit    monthly AI tokens for THIS company (empty = use the plan's normal limit)
+//   imageLimit      Image Studio images per month for THIS company (empty = use the plan's normal limit)
+//   resetUsage      also zero this month's token + image counters
+router.put('/:uid/plan', async (req, res) => {
+  try {
+    const uid = req.params.uid;
+    const b = req.body || {};
+    const FV = admin.firestore.FieldValue;
+
+    if (!PLANS.includes(b.plan)) return res.status(400).json({ error: 'plan must be basic, standard or premium.' });
+    const cycle = CYCLES.includes(b.cycle) ? b.cycle : 'monthly';
+
+    const userRef = db().collection('users').doc(uid);
+    const snap = await userRef.get();
+    if (!snap.exists) return res.status(404).json({ error: 'User profile not found.' });
+    if (snap.data().role === 'employee') {
+      return res.status(400).json({ error: 'Employees use their company\'s plan — set the plan on the company admin account.' });
+    }
+
+    let expiresAt = null;
+    if (b.expiresAt !== undefined && b.expiresAt !== null && b.expiresAt !== '' && b.expiresAt !== 'never') {
+      const d = new Date(b.expiresAt);
+      if (isNaN(d.getTime())) return res.status(400).json({ error: 'Invalid expiry date.' });
+      if (b.plan !== 'basic' && d.getTime() <= Date.now()) {
+        return res.status(400).json({ error: 'Expiry date must be in the future.' });
+      }
+      // Valid through the END of the chosen day.
+      if (/^\d{4}-\d{2}-\d{2}$/.test(String(b.expiresAt))) d.setUTCHours(23, 59, 59, 0);
+      expiresAt = d;
+    }
+
+    const optInt = (v, name) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 0) { const e = new Error(`${name} must be a whole number of 0 or more (leave empty for the plan default).`); e.status = 400; throw e; }
+      return n;
+    };
+    const aiTokens = optInt(b.aiTokenLimit, 'AI token limit');
+    const images = optInt(b.imageLimit, 'Image limit');
+
+    const sub = {
+      plan: b.plan,
+      cycle,
+      active: true,
+      purchasedAt: FV.serverTimestamp(),
+      expiresAt: expiresAt ? admin.firestore.Timestamp.fromDate(expiresAt) : null,
+      source: 'admin',
+      specialPlanName: String(b.specialPlanName || '').trim().slice(0, 60),
+      adminNote: String(b.note || '').trim().slice(0, 300),
+      adminUpdatedBy: req.user?.email || 'admin',
+      adminUpdatedAt: FV.serverTimestamp(),
+    };
+    const customLimits = {};
+    if (aiTokens !== null) customLimits.aiTokens = aiTokens;
+    if (images !== null) customLimits.images = images;
+    if (Object.keys(customLimits).length) sub.customLimits = customLimits;
+
+    await userRef.update({ subscription: sub });   // replaces the whole object: no stale payment ids / limits
+
+    if (b.resetUsage === true) {
+      const n = new Date();
+      await userRef.collection('ai').doc('usage').set({
+        tokensUsedThisMonth: 0, imageGensThisMonth: 0,
+        lastResetMonth: `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`,
+        updatedAt: FV.serverTimestamp(),
+      }, { merge: true });
+    }
+
+    res.json({ ok: true, uid, user: await getUserBundle(uid) });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    console.error('Set plan error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/users/:uid/plan — put the company back on the free Basic plan (clears special plan + custom limits).
+router.delete('/:uid/plan', async (req, res) => {
+  try {
+    const uid = req.params.uid;
+    const userRef = db().collection('users').doc(uid);
+    const snap = await userRef.get();
+    if (!snap.exists) return res.status(404).json({ error: 'User profile not found.' });
+    await userRef.update({
+      subscription: {
+        plan: 'basic', cycle: 'monthly', active: true, expiresAt: null, source: 'admin',
+        adminUpdatedBy: req.user?.email || 'admin',
+        adminUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+    });
+    res.json({ ok: true, uid, user: await getUserBundle(uid) });
+  } catch (err) {
+    console.error('Reset plan error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // DELETE /api/users/:uid
+//   • An EMPLOYEE is removed everywhere: login, profile, the company's employee record, chat rooms/DMs,
+//     lead + customer owners, task assignees, file shares.
+//   • A COMPANY ADMIN takes all of its employees (logins + data) with it, so no one is left orphaned.
 router.delete('/:uid', async (req, res) => {
   try {
     const uid = req.params.uid;
-    const db = admin.firestore();
-    const userRef = db.collection('users').doc(uid);
+    const d = db();
+    const userRef = d.collection('users').doc(uid);
+    const snap = await userRef.get();
+    const u = snap.exists ? snap.data() : {};
+    const recursive = async (ref) => (typeof d.recursiveDelete === 'function' ? d.recursiveDelete(ref) : ref.delete());
+    const dropAuth = (id) => admin.auth().deleteUser(id).catch(err => console.warn('Auth delete skipped/failed:', err.message));
 
-    await admin.auth().deleteUser(uid).catch(err => {
-      console.warn('Auth delete skipped/failed:', err.message);
-    });
-
-    // Delete known docs first
-    await userRef.collection('ai').doc('usage').delete().catch(() => {});
-    await userRef.delete().catch(() => {});
-
-    // Best-effort recursive cleanup if available
-    if (typeof db.recursiveDelete === 'function') {
-      try {
-        await db.recursiveDelete(userRef);
-      } catch (e) {
-        console.warn('recursiveDelete failed:', e.message);
-      }
+    if (u.role === 'employee' && u.adminId) {
+      await dropAuth(uid);
+      await d.collection('users').doc(u.adminId).collection('employees').doc(uid).delete().catch(() => {});
+      await purgeEmployee(u.adminId, uid, { name: u.name || '' });
+    } else {
+      const ids = new Set();
+      (await userRef.collection('employees').select().get()).forEach(x => ids.add(x.id));
+      (await d.collection('users').where('adminId', '==', uid).select().get()).forEach(x => ids.add(x.id));
+      for (const id of ids) { await dropAuth(id); await recursive(d.collection('users').doc(id)); }
+      await dropAuth(uid);
+      await userRef.collection('ai').doc('usage').delete().catch(() => {});
+      await recursive(userRef);
     }
-
     res.json({ ok: true, uid });
   } catch (err) {
     console.error('Delete user error:', err.message);
