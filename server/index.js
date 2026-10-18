@@ -53,12 +53,9 @@ app.use('/api/app-templates', appTemplatesRouter);
 app.get('/api/health', (_, res) =>
   res.json({ status: 'ok', service: 'astric-admin', time: new Date().toISOString() }));
 
-// ── Serve React build in production ──────────────────────────────────────
-if (process.env.NODE_ENV === 'production') {
-  app.use(express.static(path.join(__dirname, '../client/dist')));
-  app.get('*', (_, res) =>
-    res.sendFile(path.join(__dirname, '../client/dist/index.html')));
-}
+// ── Serve the React build, only if it exists (see spa.js) ────────────────
+const servesClient = require('./spa').mountClient(app);
+console.log(servesClient ? '🖥️  Serving admin UI from client/dist' : 'ℹ️  API-only mode (no client/dist build found)');
 
 // ── MongoDB ───────────────────────────────────────────────────────────────
 mongoose.connect(process.env.MONGODB_URI)

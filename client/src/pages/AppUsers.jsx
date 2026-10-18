@@ -138,8 +138,6 @@
 //                           <div className="user-dname">{u.displayName || '—'}</div>
 //                           <div className="user-uemail">{u.email}</div>
 //                           {u.orgName && <div className="user-org">{u.orgName}</div>}
-                          {u.isEmployee && <div className="user-org" style={{ color: 'var(--gold)' }}>Employee · uses company plan</div>}
-                          {u.orphan && <div className="user-org" style={{ color: 'var(--warning)' }}>Leftover login — safe to delete</div>}
 //                         </div>
 //                       </div>
 //                     </td>
@@ -419,6 +417,8 @@ export default function AppUsers() {
                           <div className="user-dname">{u.name || u.displayName || '—'}</div>
                           <div className="user-uemail">{u.email}</div>
                           {u.orgName && <div className="user-org">{u.orgName}</div>}
+                          {u.isEmployee && <div className="user-org" style={{ color: 'var(--gold)' }}>Employee · uses company plan</div>}
+                          {u.orphan && <div className="user-org" style={{ color: 'var(--warning)' }}>Leftover login — safe to delete</div>}
                           {isRestricted(u) && <div className="user-org" style={{ color: 'var(--danger)' }}>Restricted</div>}
                         </div>
                       </div>
