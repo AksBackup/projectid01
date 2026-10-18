@@ -215,25 +215,23 @@ export default function AppUsers() {
   const [selectedUser, setSelectedUser] = useState(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(null);
-  const [roleFilter, setRoleFilter] = useState('all');        // all | owners | employees
-  const [showOrphans, setShowOrphans] = useState(false);       // leftover logins from deleted employees
-  const [orphanCount, setOrphanCount] = useState(0);
+  const [roleFilter, setRoleFilter] = useState('all');        // all | owners | employees | noprofile
   const [planUser, setPlanUser] = useState(null);              // user whose plan is being edited
+  const [showDeleted, setShowDeleted] = useState(false);       // "Recently deleted" safety-net screen
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiFetch(`/api/users${showOrphans ? '?includeOrphans=1' : ''}`);
+      const res = await apiFetch('/api/users');
       const d = await res.json();
       setUsers(d.users || []);
       setTotal(d.total || 0);
-      setOrphanCount(d.orphanCount || 0);
     } catch (e) {
       console.error(e);
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, showOrphans]);
+  }, [apiFetch]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -277,12 +275,21 @@ export default function AppUsers() {
     const extra = u.isEmployee
       ? '\n\nThey will also be removed from their company\'s chats, leads, customers, tasks and file shares.'
       : (u.role === 'employee' || u.orphan ? '' : '\n\nThis also deletes ALL of this company\'s employees (logins and data).');
-    const ok = window.confirm(`Delete ${u.email || u.name || u.uid}? This is permanent.${extra}`);
-    if (!ok) return;
+    const typed = window.prompt(
+      `Delete ${u.email || u.name || u.uid}?${extra}\n\n` +
+      `A copy of their login and profile is saved under "Recently deleted" so you can restore them. ` +
+      `A company's leads, customers and projects are NOT saved and cannot be brought back.\n\nType DELETE to confirm.`);
+    if (typed === null) return;
+    if (typed.trim() !== 'DELETE') { alert('Nothing was deleted — you must type DELETE exactly.'); return; }
 
     setActionLoading(u.uid);
     try {
-      await apiFetch(`/api/users/${u.uid}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/users/${u.uid}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        alert(`Not deleted: ${d.error || 'the server refused the request.'}`);
+        return;
+      }
       setSelectedUser(null);
       await load();
     } catch (e) {
@@ -298,6 +305,7 @@ export default function AppUsers() {
       if (planFilter !== 'all' && u.plan !== planFilter) return false;
       if (roleFilter === 'owners' && u.isEmployee) return false;
       if (roleFilter === 'employees' && !u.isEmployee) return false;
+      if (roleFilter === 'noprofile' && !u.orphan) return false;
       if (search) {
         const q = search.toLowerCase();
         return (
@@ -328,18 +336,8 @@ export default function AppUsers() {
           <p className="page-sub">{total} registered users on Firebase</p>
         </div>
         <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => setShowDeleted(true)}>🗑 Recently deleted</button>
       </div>
-
-      {(orphanCount > 0 || showOrphans) && (
-        <div className="card" style={{ padding: '10px 14px', marginBottom: 12, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '0.85rem', color: 'var(--text-2)' }}>
-            {orphanCount} leftover login{orphanCount === 1 ? '' : 's'} (deleted employees / accounts with no profile) {showOrphans ? 'shown' : 'hidden'}.
-          </span>
-          <button className="btn btn-ghost btn-sm" onClick={() => setShowOrphans(v => !v)}>
-            {showOrphans ? 'Hide them' : 'Show & clean up'}
-          </button>
-        </div>
-      )}
 
       <div className="users-toolbar">
         <input
@@ -361,7 +359,7 @@ export default function AppUsers() {
           ))}
         </div>
         <div className="plan-filters">
-          {[['all', 'Everyone'], ['owners', 'Companies'], ['employees', 'Employees']].map(([k, label]) => (
+          {[['all', 'Everyone'], ['owners', 'Companies'], ['employees', 'Employees'], ['noprofile', `No profile (${users.filter(x => x.orphan).length})`]].map(([k, label]) => (
             <button key={k} className={`filter-tab${roleFilter === k ? ' active' : ''}`} onClick={() => setRoleFilter(k)}>
               {label}
             </button>
@@ -395,14 +393,12 @@ export default function AppUsers() {
                   <th>User</th>
                   <th>Plan</th>
                   <th>Cycle</th>
-                  <th>Expires</th>
                   <th>Tokens Used</th>
                   <th>Usage</th>
-                  <th>Images</th>
                   <th>Add-on Left</th>
                   <th>Last Reset</th>
                   <th>Last Sign-in</th>
-                  <th>Actions</th>
+                  <th className="sticky-actions">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -418,21 +414,20 @@ export default function AppUsers() {
                           <div className="user-uemail">{u.email}</div>
                           {u.orgName && <div className="user-org">{u.orgName}</div>}
                           {u.isEmployee && <div className="user-org" style={{ color: 'var(--gold)' }}>Employee · uses company plan</div>}
-                          {u.orphan && <div className="user-org" style={{ color: 'var(--warning)' }}>Leftover login — safe to delete</div>}
+                          {u.orphan && <div className="user-org" style={{ color: 'var(--warning)' }} title="This login has no app profile. Assigning a plan or service creates one.">No app profile yet</div>}
                           {isRestricted(u) && <div className="user-org" style={{ color: 'var(--danger)' }}>Restricted</div>}
                         </div>
                       </div>
                     </td>
                     <td>
                       <span className={`badge badge-${u.plan}`}>{u.plan}</span>
+                      {!u.isEmployee && <button className="btn btn-ghost btn-sm" title="Change plan / expiry" onClick={() => setPlanUser(u)} style={{ marginLeft: 6, padding: '1px 6px' }}>✎</button>}
                       {u.specialPlan && <div className="user-org" style={{ color: 'var(--gold)' }}>★ {u.specialPlan}</div>}
                       {u.planSource === 'admin' && <div className="user-org">set by admin</div>}
+                      {u.plan !== 'basic' && !u.planExpired && <div className="user-org">{u.planExpiresAt ? `until ${new Date(u.planExpiresAt).toLocaleDateString()}` : 'no expiry'}</div>}
                       {u.planExpired && <div className="user-org" style={{ color: 'var(--danger)' }}>plan expired</div>}
                     </td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>{u.cycle}</td>
-                    <td style={{ fontSize: '0.8rem', color: 'var(--text-2)', whiteSpace: 'nowrap' }}>
-                      {u.plan === 'basic' && !u.planExpiresAt ? '—' : (u.planExpiresAt ? new Date(u.planExpiresAt).toLocaleDateString() : 'never')}
-                    </td>
                     <td>
                       <div className="token-cell">
                         <span className="token-used">{fmtTokens(u.tokensUsed)}</span>
@@ -450,9 +445,7 @@ export default function AppUsers() {
                         </div>
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-2)', width: 32 }}>{u.usagePct}%</span>
                       </div>
-                    </td>
-                    <td style={{ fontSize: '0.8rem', color: 'var(--text-2)', whiteSpace: 'nowrap' }}>
-                      {u.imageLimit > 0 ? `${u.imagesUsed || 0} / ${u.imageLimit}` : '—'}
+                      {u.imageLimit > 0 && <div className="user-org" style={{ marginTop: 4 }}>🖼 {u.imagesUsed || 0} / {u.imageLimit} images</div>}
                     </td>
                     <td>
                       <span style={{ color: u.addonLeft > 0 ? 'var(--gold)' : 'var(--text-3)', fontSize: '0.85rem', fontWeight: u.addonLeft > 0 ? 600 : 400 }}>
@@ -461,21 +454,21 @@ export default function AppUsers() {
                     </td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--text-3)' }}>{u.lastReset || '—'}</td>
                     <td style={{ fontSize: '0.8rem', color: 'var(--text-3)', whiteSpace: 'nowrap' }}>{timeAgo(u.lastSignIn)}</td>
-                    <td>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <td className="sticky-actions">
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', minWidth: 260 }}>
                         <button
                           className="btn btn-ghost btn-sm"
                           onClick={() => openDetails(u.uid)}
                         >
                           View
                         </button>
-                        {!u.isEmployee && !u.orphan && (
+                        {!u.isEmployee && (
                           <button
                             className="btn btn-ghost btn-sm"
                             onClick={() => setPlanUser(u)}
                             style={{ borderColor: 'var(--gold)', color: 'var(--gold)' }}
                           >
-                            Plan
+                            Plan &amp; services
                           </button>
                         )}
                         <button
@@ -615,13 +608,13 @@ export default function AppUsers() {
                 </div>
 
                 <div style={{ display: 'flex', gap: 10, marginTop: 18, flexWrap: 'wrap' }}>
-                  {!selectedUser.isEmployee && !selectedUser.orphan && (
+                  {!selectedUser.isEmployee && (
                     <button
                       className="btn btn-ghost btn-sm"
                       onClick={() => setPlanUser(selectedUser)}
                       style={{ borderColor: 'var(--gold)', color: 'var(--gold)' }}
                     >
-                      Manage plan
+                      Plan &amp; services
                     </button>
                   )}
                   <button
@@ -645,6 +638,8 @@ export default function AppUsers() {
           </div>
         </div>
       ) : null}
+
+      {showDeleted && <DeletedUsersModal apiFetch={apiFetch} onClose={() => setShowDeleted(false)} onRestored={load} />}
 
       {planUser && (
         <PlanModal
@@ -676,6 +671,7 @@ function PlanModal({ user, apiFetch, onClose, onSaved }) {
   const [resetUsage, setResetUsage] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [tab, setTab] = useState('plan');   // plan | services
 
   const call = async (method, body) => {
     setSaving(true); setError('');
@@ -713,12 +709,23 @@ function PlanModal({ user, apiFetch, onClose, onSaved }) {
       <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520, maxHeight: '92vh', overflow: 'auto' }}>
         <div className="modal-header">
           <div>
-            <div className="modal-title">Manage plan</div>
+            <div className="modal-title">Plan &amp; services</div>
             <div style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>{user.orgName || user.name || user.email}</div>
           </div>
           <button className="modal-close" onClick={onClose}>✕</button>
         </div>
 
+        {user.orphan && (
+          <div className="pricing-status" style={{ marginBottom: 10, fontSize: '0.78rem' }}>
+            This login has no app profile yet. Saving a plan or service creates one (name, email, company "My Company") so the account works in the app.
+          </div>
+        )}
+        <div className="plan-filters" style={{ marginBottom: 6 }}>
+          <button className={`filter-tab${tab === 'plan' ? ' active' : ''}`} onClick={() => setTab('plan')}>Plan</button>
+          <button className={`filter-tab${tab === 'services' ? ' active' : ''}`} onClick={() => setTab('services')}>Services</button>
+        </div>
+
+        {tab === 'services' ? <ServicesPanel user={user} apiFetch={apiFetch} /> : (<>
         <label style={label}>Plan (which features it unlocks)</label>
         <div className="plan-filters">
           {['basic', 'standard', 'premium'].map(p => (
@@ -772,6 +779,253 @@ function PlanModal({ user, apiFetch, onClose, onSaved }) {
             <button className="btn btn-ghost btn-sm" onClick={onClose} disabled={saving}>Cancel</button>
             <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save plan'}</button>
           </div>
+        </div>
+        </>)}
+      </div>
+    </div>
+  );
+}
+
+// ── Recently deleted: restore an account that was deleted by mistake ────────────────────────────────
+// Restores the login (same id) and profile. Passwords can't be copied, so a reset link is shown to send them.
+function DeletedUsersModal({ apiFetch, onClose, onRestored }) {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [result, setResult] = useState(null);   // { email, resetLink }
+
+  const load = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/deleted-users');
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setError(d.error || 'Could not load.'); return; }
+      setRows(d.users || []);
+    } catch (e) { setError(e.message || 'Network error.'); }
+  }, [apiFetch]);
+  useEffect(() => { load(); }, [load]);
+
+  const restore = async (u) => {
+    setBusy(u.uid); setError(''); setResult(null);
+    try {
+      const res = await apiFetch(`/api/deleted-users/${u.uid}/restore`, { method: 'POST' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setError(d.error || 'Could not restore.'); return; }
+      setResult({ email: d.email, resetLink: d.resetLink });
+      await load();
+      if (onRestored) await onRestored();
+    } catch (e) { setError(e.message || 'Network error.'); }
+    finally { setBusy(''); }
+  };
+
+  const forget = async (u) => {
+    if (!window.confirm(`Remove the saved copy of ${u.email || u.uid} for good? After this they can no longer be restored.`)) return;
+    setBusy(u.uid);
+    try { await apiFetch(`/api/deleted-users/${u.uid}`, { method: 'DELETE' }); await load(); }
+    finally { setBusy(''); }
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose} style={{ zIndex: 10000 }}>
+      <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 680, maxHeight: '92vh', overflow: 'auto' }}>
+        <div className="modal-header">
+          <div>
+            <div className="modal-title">Recently deleted</div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>Accounts removed from this panel. Restore brings back the login and profile.</div>
+          </div>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+
+        {error && <div className="pricing-status error">✗ {error}</div>}
+        {result && (
+          <div className="pricing-status success" style={{ wordBreak: 'break-all' }}>
+            ✓ Restored {result.email}. Passwords can't be copied — send them this link to set a new one (people who use Google just sign in):
+            {result.resetLink
+              ? <div style={{ marginTop: 6 }}><input className="input" readOnly value={result.resetLink} onFocus={e => e.target.select()} /> <button className="btn btn-ghost btn-sm" style={{ marginTop: 6 }} onClick={() => navigator.clipboard && navigator.clipboard.writeText(result.resetLink)}>Copy link</button></div>
+              : <div style={{ marginTop: 6 }}>(A reset link could not be generated — use "Forgot password" on the sign-in page.)</div>}
+          </div>
+        )}
+
+        {!rows ? <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-2)' }}>Loading…</div>
+          : rows.length === 0 ? <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-2)' }}>Nothing here. Accounts deleted from now on will appear here.</div>
+          : (
+            <div className="table-wrap" style={{ marginTop: 12 }}>
+              <table>
+                <thead><tr><th>Account</th><th>Type</th><th>Deleted</th><th></th></tr></thead>
+                <tbody>
+                  {rows.map(u => (
+                    <tr key={u.uid}>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{u.email || u.displayName || u.uid}</div>
+                        {u.orgName && <div className="user-org">{u.orgName}</div>}
+                        {u.deletedWithOwner && <div className="user-org">deleted with their company</div>}
+                      </td>
+                      <td style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>{u.role === 'employee' ? 'Employee' : (u.hadProfile ? 'Company / user' : 'Leftover login')}</td>
+                      <td style={{ fontSize: '0.8rem', color: 'var(--text-2)', whiteSpace: 'nowrap' }}>{u.deletedAt ? new Date(u.deletedAt).toLocaleString() : '—'}<div className="user-org">by {u.deletedBy}</div></td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => restore(u)}>{busy === u.uid ? '…' : 'Restore'}</button>
+                          <button className="btn btn-ghost btn-sm" disabled={!!busy} style={{ color: 'var(--danger)' }} onClick={() => forget(u)}>Remove</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </div>
+    </div>
+  );
+}
+
+// ── Services: manually assign what a company would otherwise buy ───────────────────────────────────
+// Website Studio / App Studio credits, WhatsApp Automation subscription, Astric Voice minutes. Writes the
+// same documents the payment server writes on a purchase, and every change is logged server-side.
+const fmtNum = n => Number(n || 0).toLocaleString();
+const cardStyle = { border: '1px solid var(--border)', borderRadius: 12, padding: 14, marginTop: 12 };
+const cardTitle = { fontWeight: 700, fontSize: '0.9rem', marginBottom: 2 };
+const subStyle = { fontSize: '0.75rem', color: 'var(--text-2)', marginBottom: 10 };
+const rowStyle = { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 8 };
+
+function ServicesPanel({ user, apiFetch }) {
+  const [svc, setSvc] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [busy, setBusy] = useState('');
+  const [notice, setNotice] = useState(null);          // { type: 'ok' | 'err', text }
+  const [webTokens, setWebTokens] = useState('');
+  const [webMode, setWebMode] = useState('add');
+  const [appTokens, setAppTokens] = useState('');
+  const [appMode, setAppMode] = useState('add');
+  const [waPlan, setWaPlan] = useState('monthly');
+  const [waDate, setWaDate] = useState('');
+  const [voiceMin, setVoiceMin] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const res = await apiFetch(`/api/users/${user.uid}/services`);
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setLoadError(d.error || 'Could not load services.'); return; }
+      setSvc(d.services);
+    } catch (e) { setLoadError(e.message || 'Network error.'); }
+  }, [apiFetch, user.uid]);
+  useEffect(() => { load(); }, [load]);
+
+  const run = async (key, method, service, body, okText) => {
+    setBusy(key); setNotice(null);
+    try {
+      const res = await apiFetch(`/api/users/${user.uid}/services/${service}`, {
+        method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { setNotice({ type: 'err', text: d.error || 'Failed.' }); return false; }
+      if (d.services) setSvc(d.services);
+      setNotice({ type: 'ok', text: typeof okText === 'function' ? okText(d.result) : okText });
+      return true;
+    } catch (e) { setNotice({ type: 'err', text: e.message || 'Network error.' }); return false; }
+    finally { setBusy(''); }
+  };
+
+  const confirmed = msg => window.confirm(msg);
+
+  if (loadError) return <div className="pricing-status error" style={{ marginTop: 14 }}>✗ {loadError}</div>;
+  if (!svc) return <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-2)' }}><span className="spinner" /> Loading services…</div>;
+
+  const creditsCard = (service, title, icon, state, tokens, setTokens, mode, setMode) => (
+    <div style={cardStyle}>
+      <div style={cardTitle}>{icon} {title}</div>
+      <div style={subStyle}>
+        {state.unlocked ? <>Balance: <b style={{ color: 'var(--gold)' }}>{fmtNum(state.tokensRemaining)}</b> credits</> : 'Not purchased yet — no credits'}
+      </div>
+      <div style={rowStyle}>
+        {Object.entries(svc.tiers[service]).map(([tier, amount]) => (
+          <button key={tier} className="btn btn-ghost btn-sm" disabled={!!busy}
+            onClick={() => run(`${service}-${tier}`, 'PUT', service, { tier },
+              r => `Added the ${tier} pack to ${title}: ${fmtNum(r.before)} → ${fmtNum(r.after)} credits.`)}>
+            + {tier.charAt(0).toUpperCase() + tier.slice(1)} ({fmtNum(amount)})
+          </button>
+        ))}
+      </div>
+      <div style={rowStyle}>
+        <select className="input" style={{ width: 110 }} value={mode} onChange={e => setMode(e.target.value)}>
+          <option value="add">Add</option>
+          <option value="set">Set to</option>
+        </select>
+        <input className="input" type="number" min="0" step="1" placeholder="credits" style={{ width: 130 }} value={tokens} onChange={e => setTokens(e.target.value)} />
+        <button className="btn btn-primary btn-sm" disabled={!!busy || tokens === ''}
+          onClick={async () => {
+            if (mode === 'set' && !confirmed(`Set ${title} balance to exactly ${fmtNum(tokens)} credits? This replaces the current balance.`)) return;
+            if (await run(`${service}-custom`, 'PUT', service, { tokens: Number(tokens), mode },
+              r => `${title}: ${fmtNum(r.before)} → ${fmtNum(r.after)} credits.`)) setTokens('');
+          }}>
+          {busy === `${service}-custom` ? 'Saving…' : 'Apply'}
+        </button>
+      </div>
+    </div>
+  );
+
+  const wa = svc.whatsapp;
+  const v = svc.voice;
+  return (
+    <div>
+      <div style={{ fontSize: '0.78rem', color: 'var(--text-2)', marginTop: 10 }}>
+        Assign these to <b>{user.orgName || user.name || user.email}</b> without a payment. They behave exactly like a purchase, and each change is logged.
+      </div>
+
+      {notice && <div className={`pricing-status ${notice.type === 'ok' ? 'success' : 'error'}`} style={{ marginTop: 12 }}>{notice.type === 'ok' ? '✓ ' : '✗ '}{notice.text}</div>}
+
+      {creditsCard('website', 'Website Studio', '🌐', svc.website, webTokens, setWebTokens, webMode, setWebMode)}
+      {creditsCard('app', 'App Studio', '📱', svc.app, appTokens, setAppTokens, appMode, setAppMode)}
+
+      <div style={cardStyle}>
+        <div style={cardTitle}>💬 WhatsApp Automation</div>
+        <div style={subStyle}>
+          {wa.status === 'none' && 'No subscription.'}
+          {wa.status === 'active' && <>Active · {wa.plan} · until <b style={{ color: 'var(--gold)' }}>{new Date(wa.expiresAt).toLocaleDateString()}</b>{wa.adminGranted ? ' · set by admin' : ''}</>}
+          {wa.status === 'expired' && <>Not active{wa.plan ? ` (was ${wa.plan}` : ''}{wa.expiresAt ? `, ended ${new Date(wa.expiresAt).toLocaleDateString()}` : ''}{wa.plan ? ')' : ''}</>}
+        </div>
+        <div style={rowStyle}>
+          <select className="input" style={{ width: 120 }} value={waPlan} onChange={e => setWaPlan(e.target.value)}>
+            <option value="monthly">Monthly</option>
+            <option value="annual">Annual</option>
+          </select>
+          <input className="input" type="date" style={{ width: 160 }} value={waDate} onChange={e => setWaDate(e.target.value)} />
+          <button className="btn btn-primary btn-sm" disabled={!!busy}
+            onClick={async () => {
+              if (await run('wa', 'PUT', 'whatsapp', { plan: waPlan, expiresAt: waDate || undefined },
+                r => `WhatsApp Automation is active (${r.plan}) until ${new Date(r.expiresAt).toLocaleDateString()}.`)) setWaDate('');
+            }}>
+            {busy === 'wa' ? 'Saving…' : (wa.active ? 'Extend / change' : 'Activate')}
+          </button>
+          {wa.status !== 'none' && (
+            <button className="btn btn-ghost btn-sm" disabled={!!busy} style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+              onClick={() => confirmed('Switch off WhatsApp Automation for this company now?') && run('wa-off', 'DELETE', 'whatsapp', null, 'WhatsApp Automation switched off.')}>
+              Switch off
+            </button>
+          )}
+        </div>
+        <div style={{ ...subStyle, marginTop: 6, marginBottom: 0 }}>Leave the date empty to extend from today (or from the current end date): 1 month for Monthly, 12 for Annual.</div>
+      </div>
+
+      <div style={cardStyle}>
+        <div style={cardTitle}>📞 Astric Voice</div>
+        <div style={subStyle}>
+          <b style={{ color: 'var(--gold)' }}>{fmtNum(v.remaining)}</b> minutes left · {fmtNum(v.minutesPurchased)} purchased · {fmtNum(v.minutesUsed)} used · trial {v.trialClaimed ? 'already used' : 'available'}
+        </div>
+        <div style={rowStyle}>
+          <input className="input" type="number" step="1" placeholder="minutes (+ add / − remove)" style={{ width: 210 }} value={voiceMin} onChange={e => setVoiceMin(e.target.value)} />
+          <button className="btn btn-primary btn-sm" disabled={!!busy || voiceMin === ''}
+            onClick={async () => {
+              if (Number(voiceMin) < 0 && !confirmed(`Remove ${fmtNum(-Number(voiceMin))} voice minutes from this company?`)) return;
+              if (await run('voice', 'PUT', 'voice', { minutes: Number(voiceMin) },
+                r => `Astric Voice: ${fmtNum(r.before)} → ${fmtNum(r.after)} minutes left.`)) setVoiceMin('');
+            }}>
+            {busy === 'voice' ? 'Saving…' : 'Apply'}
+          </button>
+          <button className="btn btn-ghost btn-sm" disabled={!!busy}
+            onClick={() => run('trial', 'PUT', 'voice', { trialClaimed: !v.trialClaimed },
+              () => (v.trialClaimed ? 'The one-time trial can be bought again.' : 'The one-time trial is now marked as used.'))}>
+            {v.trialClaimed ? 'Allow trial again' : 'Mark trial used'}
+          </button>
         </div>
       </div>
     </div>

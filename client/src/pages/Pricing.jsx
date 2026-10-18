@@ -38,6 +38,22 @@ const PAYPAL_FIELDS = [
   { key: 'paypal_whatsapp_annual',  label: 'WhatsApp Automation — Annual',  icon: '💬', color: '#25D366', ...USD },
 ];
 
+// Astric Voice (AI calling) — prepaid minutes. Same save flow as the prices
+// above; `prefix`/`unit`/`step` override the ₹ / INR / whole-number defaults.
+const VOICE_FIELDS = [
+  { key: 'voice_trial_price',   label: 'Voice — Trial price',            icon: '📞', color: '#6366F1' },
+  { key: 'voice_trial_minutes', label: 'Voice — Trial minutes',          icon: '📞', color: '#6366F1', prefix: '', unit: 'min' },
+  { key: 'voice_pack_price',    label: 'Voice — Pack price',             icon: '📞', color: '#6366F1' },
+  { key: 'voice_pack_minutes',  label: 'Voice — Pack minutes',           icon: '📞', color: '#6366F1', prefix: '', unit: 'min' },
+  { key: 'voice_rate_per_min',  label: 'Voice — Pay-as-you-go rate (blank/0 = off)', icon: '📞', color: '#6366F1', unit: 'INR / min', step: '0.01' },
+  { key: 'voice_min_recharge',  label: 'Voice — Pay-as-you-go minimum recharge', icon: '📞', color: '#6366F1' },
+  { key: 'voice_trial_once',    label: 'Voice — Trial once per account (1 = yes, 0 = no)', icon: '📞', color: '#6366F1', prefix: '', unit: '0 / 1' },
+  { key: 'paypal_voice_trial',  label: 'Voice (PayPal) — Trial price',   icon: '📞', color: '#0070BA', prefix: '$', unit: 'USD', step: '0.01' },
+  { key: 'paypal_voice_pack',   label: 'Voice (PayPal) — Pack price',    icon: '📞', color: '#0070BA', prefix: '$', unit: 'USD', step: '0.01' },
+  { key: 'paypal_voice_rate_per_min',  label: 'Voice (PayPal) — Rate per minute', icon: '📞', color: '#0070BA', prefix: '$', unit: 'USD / min', step: '0.001' },
+  { key: 'paypal_voice_min_recharge',  label: 'Voice (PayPal) — Minimum recharge', icon: '📞', color: '#0070BA', prefix: '$', unit: 'USD', step: '0.01' },
+];
+
 function PriceInput({ field, value, onChange }) {
   return (
     <div className="price-field">
@@ -46,17 +62,17 @@ function PriceInput({ field, value, onChange }) {
         <label className="price-field-label">{field.label}</label>
       </div>
       <div className="price-field-input-wrap">
-        <span className="price-field-currency">{field.currency || '₹'}</span>
+        <span className="price-field-currency">{field.prefix ?? field.currency ?? '₹'}</span>
         <input
           type="number"
           className="input price-input"
           value={value ?? ''}
           onChange={e => onChange(field.key, e.target.value)}
           min="0"
-          step={field.step || '1'}
+          step={field.step ?? '1'}
           placeholder={field.currency ? 'not set' : '0'}
         />
-        <span className="price-field-unit">{field.unit || 'INR'}</span>
+        <span className="price-field-unit">{field.unit ?? 'INR'}</span>
       </div>
     </div>
   );
@@ -80,6 +96,9 @@ export default function Pricing() {
     whatsapp_monthly_price: '',
     whatsapp_annual_price:  '',
     ...Object.fromEntries(PAYPAL_FIELDS.map(f => [f.key, ''])),
+    voice_trial_price: '', voice_trial_minutes: '', voice_pack_price: '', voice_pack_minutes: '',
+    voice_rate_per_min: '', voice_min_recharge: '', voice_trial_once: '',
+    paypal_voice_trial: '', paypal_voice_pack: '', paypal_voice_rate_per_min: '', paypal_voice_min_recharge: '',
   });
   // PayPal fields that already had a value when the page loaded — emptying one of these means
   // "go back to converting the INR price", which is saved as 0.
@@ -87,6 +106,7 @@ export default function Pricing() {
   // WhatsApp backend URL is a string, not a price — kept separate from
   // `prices` so it doesn't go through the Number() validation in handleSave.
   const [whatsappApiBaseUrl, setWhatsappApiBaseUrl] = useState('');
+  const [voiceApiBaseUrl, setVoiceApiBaseUrl] = useState('');
   const [loading,  setLoading]  = useState(true);
   const [saving,   setSaving]   = useState(false);
   const [status,   setStatus]   = useState(null); // { type: 'success'|'error', msg }
@@ -98,9 +118,13 @@ export default function Pricing() {
         const res  = await apiFetch('/api/pricing');
         const data = await res.json();
         if (res.ok && data.prices) {
-          setPrices(prev => ({ ...prev, ...data.prices }));
+          // The backend URLs are text, not prices: they go in their own fields below and must NOT be mixed into
+          // `prices`, whose every entry is validated as a number when saving.
+          const { whatsapp_api_base_url, voice_api_base_url, ...numericPrices } = data.prices;
+          setPrices(prev => ({ ...prev, ...numericPrices }));
           setLoadedPaypal(PAYPAL_FIELDS.map(f => f.key).filter(k => Number(data.prices[k]) > 0));
           if (data.prices.whatsapp_api_base_url) setWhatsappApiBaseUrl(data.prices.whatsapp_api_base_url);
+          if (data.prices.voice_api_base_url) setVoiceApiBaseUrl(data.prices.voice_api_base_url);
         }
       } catch (e) {
         console.error('Failed to load pricing:', e);
@@ -138,6 +162,14 @@ export default function Pricing() {
       }
       if (whatsappApiBaseUrl.trim() !== '') {
         payload.whatsapp_api_base_url = whatsappApiBaseUrl.trim();
+      }
+      if (voiceApiBaseUrl.trim() !== '') {
+        payload.voice_api_base_url = voiceApiBaseUrl.trim();
+      }
+      if (payload.voice_trial_once !== undefined && ![0, 1].includes(payload.voice_trial_once)) {
+        setStatus({ type: 'error', msg: 'Voice — Trial once per account must be 1 or 0.' });
+        setSaving(false);
+        return;
       }
 
       if (Object.keys(payload).length === 0) {
@@ -202,6 +234,35 @@ export default function Pricing() {
             </div>
           </div>
 
+          <h3 style={{ margin: '28px 0 12px' }}>Astric Voice — AI calling minutes</h3>
+          <div className="pricing-grid">
+            {VOICE_FIELDS.map(field => (
+              <PriceInput
+                key={field.key}
+                field={field}
+                value={prices[field.key]}
+                onChange={handleChange}
+              />
+            ))}
+          </div>
+
+          <div className="price-field" style={{ marginTop: 16 }}>
+            <div className="price-field-header">
+              <span className="price-field-icon" style={{ color: '#6366F1' }}>📞</span>
+              <label className="price-field-label">Astric Voice — Backend URL</label>
+            </div>
+            <div className="price-field-input-wrap">
+              <input
+                type="text"
+                className="input"
+                value={voiceApiBaseUrl}
+                onChange={e => { setVoiceApiBaseUrl(e.target.value); setStatus(null); }}
+                placeholder="https://your-voice-backend-domain.com"
+                style={{ width: '100%' }}
+              />
+            </div>
+          </div>
+
           <div className="price-field" style={{ marginTop: 16 }}>
             <div className="price-field-header">
               <span className="price-field-icon" style={{ color: '#25D366' }}>💬</span>
@@ -253,6 +314,10 @@ export default function Pricing() {
               <div className="info-row">
                 <span className="info-icon" style={{ color: '#25D366' }}>💬</span>
                 <span>The WhatsApp backend URL points the app at your deployed PHP WhatsApp service — change it here any time it moves, no app update needed.</span>
+              </div>
+              <div className="info-row">
+                <span className="info-icon" style={{ color: '#6366F1' }}>📞</span>
+                <span>Voice minutes: trial and pack have fixed prices and minutes; pay-as-you-go gives floor(amount ÷ rate) minutes and stays off until you set a rate. Keep the rate above your carrier + AI cost per minute (about ₹3.13). The Voice backend URL is the https address of the Astric Voice server.</span>
               </div>
             </div>
           </div>

@@ -234,6 +234,7 @@ const router = express.Router();
 const requireAuth = require('../middleware/auth');
 const admin = require('../firebase');
 const { purgeEmployee } = require('../services/employeeCleanup');
+const recycleBin = require('../services/recycleBin');
 
 router.use(requireAuth);
 
@@ -407,6 +408,47 @@ async function getUserBundle(uid) {
   };
 }
 
+// Firebase returns logins in pages of up to 1000; read them all (the first page alone would silently drop the rest).
+async function listAllAuthUsers(max = 20000) {
+  const users = [];
+  let pageToken;
+  do {
+    const page = await admin.auth().listUsers(1000, pageToken);
+    users.push(...page.users);
+    pageToken = page.pageToken;
+  } while (pageToken && users.length < max);
+  return { users };
+}
+
+// A login with no app profile (the "leftover" accounts) can still be given a plan or services: the profile is
+// created first, with the same fields the app itself writes at sign-up (name, email, organizationName, role,
+// authProvider, createdAt), plus createdByAdmin so it is traceable. Without a profile the app would remove the
+// login the next time that person tries to sign in ("No account found — sign up first").
+async function ensureProfile(uid) {
+  const ref = db().collection('users').doc(uid);
+  const snap = await ref.get();
+  if (snap.exists) return { ref, data: snap.data(), created: false };
+  let au;
+  try { au = await admin.auth().getUser(uid); }
+  catch (e) {
+    if (e.code === 'auth/user-not-found') { const err = new Error('No login or profile found for this user.'); err.status = 404; throw err; }
+    throw e;
+  }
+  const providers = (au.providerData || []).map(p => p.providerId);
+  const data = {
+    name: au.displayName || (au.email ? au.email.split('@')[0] : 'User'),
+    email: au.email || '',
+    organizationName: 'My Company',
+    role: 'admin',
+    authProvider: providers.includes('google.com') ? 'google.com' : 'password',
+    ...(au.photoURL ? { avatarUrl: au.photoURL } : {}),
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    createdByAdmin: true,
+  };
+  await ref.set(data);
+  return { ref, data, created: true };
+}
+
 // GET /api/users/debug
 router.get('/debug', async (req, res) => {
   const results = { auth: null, firestore: null, errors: [] };
@@ -422,14 +464,14 @@ router.get('/debug', async (req, res) => {
 });
 
 // GET /api/users
-//   Leftover logins (Auth users with no app profile, or "employees" whose company / employee record is
-//   gone — e.g. employees deleted before the full clean-up existed) are HIDDEN by default so they stop
-//   cluttering the list. ?includeOrphans=1 shows them (flagged `orphan`) so they can be purged.
+//   Every login in Firebase Authentication is listed. Ones with no app profile (or "employees" whose company /
+//   employee record is gone) are flagged `orphan` so the panel can label them — they stay fully manageable
+//   (view, restrict, delete, assign a plan). ?hideLeftovers=1 hides the flagged ones.
 router.get('/', async (req, res) => {
   try {
-    const includeOrphans = req.query.includeOrphans === '1';
+    const hideLeftovers = req.query.hideLeftovers === '1';
     let authList;
-    try { authList = await admin.auth().listUsers(1000); }
+    try { authList = await listAllAuthUsers(); }
     catch (authErr) {
       console.error('Firebase Auth listUsers failed:', authErr.message);
       return res.status(500).json({ error: `Firebase Auth error: ${authErr.message}` });
@@ -458,7 +500,7 @@ router.get('/', async (req, res) => {
 
     const orphanCount = rows.filter(r => r.orphan).length;
     const users = rows
-      .filter(r => includeOrphans || !r.orphan)
+      .filter(r => !hideLeftovers || !r.orphan)
       .map(({ _raw, _ai, ...r }) => r);
 
     const RANK = { premium: 0, standard: 1, basic: 2 };
@@ -477,7 +519,7 @@ router.get('/', async (req, res) => {
 router.get('/stats', async (req, res) => {
   try {
     let authList;
-    try { authList = await admin.auth().listUsers(1000); }
+    try { authList = await listAllAuthUsers(); }
     catch (authErr) { return res.json({ total: 0, basic: 0, standard: 0, premium: 0, mrr: 0, totalTokensUsed: 0 }); }
 
     let basic = 0, standard = 0, premium = 0, totalTokensUsed = 0, total = 0;
@@ -522,12 +564,17 @@ router.patch('/:uid/restrict', async (req, res) => {
     const { restricted, reason = '' } = req.body;
     const uid = req.params.uid;
     await admin.auth().updateUser(uid, { disabled: !!restricted });
-    await db().collection('users').doc(uid).set({
-      restricted: !!restricted,
-      restrictionReason: reason,
-      restrictedAt: restricted ? admin.firestore.FieldValue.serverTimestamp() : null,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    }, { merge: true });
+    const profRef = db().collection('users').doc(uid);
+    // A login with no app profile is restricted by disabling the login only — writing here would create a
+    // half-empty profile document.
+    if ((await profRef.get()).exists) {
+      await profRef.set({
+        restricted: !!restricted,
+        restrictionReason: reason,
+        restrictedAt: restricted ? admin.firestore.FieldValue.serverTimestamp() : null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }
     res.json({ ok: true, uid, restricted: !!restricted });
   } catch (err) {
     console.error('Restrict user error:', err.message);
@@ -554,9 +601,8 @@ router.put('/:uid/plan', async (req, res) => {
     const cycle = CYCLES.includes(b.cycle) ? b.cycle : 'monthly';
 
     const userRef = db().collection('users').doc(uid);
-    const snap = await userRef.get();
-    if (!snap.exists) return res.status(404).json({ error: 'User profile not found.' });
-    if (snap.data().role === 'employee') {
+    const peek = await userRef.get();
+    if (peek.exists && peek.data().role === 'employee') {
       return res.status(400).json({ error: 'Employees use their company\'s plan — set the plan on the company admin account.' });
     }
 
@@ -598,6 +644,8 @@ router.put('/:uid/plan', async (req, res) => {
     if (images !== null) customLimits.images = images;
     if (Object.keys(customLimits).length) sub.customLimits = customLimits;
 
+    // Everything is validated: now (and only now) give a profile-less login its profile, then the plan.
+    const { created: profileCreated } = await ensureProfile(uid);
     await userRef.update({ subscription: sub });   // replaces the whole object: no stale payment ids / limits
 
     if (b.resetUsage === true) {
@@ -609,9 +657,9 @@ router.put('/:uid/plan', async (req, res) => {
       }, { merge: true });
     }
 
-    res.json({ ok: true, uid, user: await getUserBundle(uid) });
+    res.json({ ok: true, uid, profileCreated, user: await getUserBundle(uid) });
   } catch (err) {
-    if (err.status === 400) return res.status(400).json({ error: err.message });
+    if (err.status === 400 || err.status === 404) return res.status(err.status).json({ error: err.message });
     console.error('Set plan error:', err.message);
     res.status(500).json({ error: err.message });
   }
@@ -622,8 +670,7 @@ router.delete('/:uid/plan', async (req, res) => {
   try {
     const uid = req.params.uid;
     const userRef = db().collection('users').doc(uid);
-    const snap = await userRef.get();
-    if (!snap.exists) return res.status(404).json({ error: 'User profile not found.' });
+    if (!(await userRef.get()).exists) return res.status(404).json({ error: 'This login has no profile yet, so there is no plan to reset.' });
     await userRef.update({
       subscription: {
         plan: 'basic', cycle: 'monthly', active: true, expiresAt: null, source: 'admin',
@@ -636,6 +683,60 @@ router.delete('/:uid/plan', async (req, res) => {
     console.error('Reset plan error:', err.message);
     res.status(500).json({ error: err.message });
   }
+});
+
+// ── Manually assign add-on services (Website Studio, App Studio, WhatsApp Automation, Astric Voice) ──
+// Writes the same documents the payment server writes when the customer buys them (see services/serviceGrants.js).
+const grants = require('../services/serviceGrants');
+
+async function requireCompany(uid) {
+  const snap = await db().collection('users').doc(uid).get();
+  if (snap.exists) {
+    if (snap.data().role === 'employee') throw new grants.GrantError('Employees use their company\'s services — assign them on the company admin account.');
+    return;
+  }
+  // No profile: fine (the "leftover" logins) as long as the login itself exists. Nothing is created here.
+  try { await admin.auth().getUser(uid); }
+  catch (e) { if (e.code === 'auth/user-not-found') throw new grants.GrantError('No login or profile found for this user.', 404); throw e; }
+}
+const sendGrantError = (res, err) => {
+  if (err instanceof grants.GrantError) return res.status(err.status).json({ error: err.message });
+  console.error('Service grant error:', err.message);
+  return res.status(500).json({ error: err.message });
+};
+
+// GET /api/users/:uid/services  — current state of all four services
+router.get('/:uid/services', async (req, res) => {
+  try { await requireCompany(req.params.uid); res.json({ services: await grants.readServices(db(), req.params.uid) }); }
+  catch (err) { sendGrantError(res, err); }
+});
+
+// PUT /api/users/:uid/services/:service   service = website | app | whatsapp | voice
+//   website|app : { tier } | { tokens, mode: 'add'|'set' }
+//   whatsapp    : { plan: 'monthly'|'annual', expiresAt? }
+//   voice       : { minutes (+add / -remove), trialClaimed? }
+router.put('/:uid/services/:service', async (req, res) => {
+  try {
+    const { uid, service } = req.params;
+    const by = req.user?.email || 'admin';
+    await requireCompany(uid);
+    let result;
+    if (service === 'website' || service === 'app') result = await grants.grantCredits(db(), admin, uid, service, req.body || {}, by);
+    else if (service === 'whatsapp') result = await grants.grantWhatsapp(db(), admin, uid, req.body || {}, by);
+    else if (service === 'voice') result = await grants.adjustVoice(db(), admin, uid, req.body || {}, by);
+    else return res.status(400).json({ error: 'Unknown service.' });
+    await ensureProfile(uid);        // after a successful assignment, make sure the account is a real one (see ensureProfile)
+    res.json({ ok: true, result, services: await grants.readServices(db(), uid) });
+  } catch (err) { sendGrantError(res, err); }
+});
+
+// DELETE /api/users/:uid/services/whatsapp — switch the WhatsApp Automation subscription off
+router.delete('/:uid/services/whatsapp', async (req, res) => {
+  try {
+    await requireCompany(req.params.uid);
+    await grants.revokeWhatsapp(db(), admin, req.params.uid, req.user?.email || 'admin');
+    res.json({ ok: true, services: await grants.readServices(db(), req.params.uid) });
+  } catch (err) { sendGrantError(res, err); }
 });
 
 // DELETE /api/users/:uid
@@ -651,8 +752,13 @@ router.delete('/:uid', async (req, res) => {
     const u = snap.exists ? snap.data() : {};
     const recursive = async (ref) => (typeof d.recursiveDelete === 'function' ? d.recursiveDelete(ref) : ref.delete());
     const dropAuth = (id) => admin.auth().deleteUser(id).catch(err => console.warn('Auth delete skipped/failed:', err.message));
+    // Safety net: save a restorable copy of every login about to be removed (see services/recycleBin.js).
+    // If the copy can't be saved, nothing is deleted.
+    const by = req.user?.email || 'admin';
+    const save = (id, extra) => recycleBin.snapshotUser(d, admin, id, by, extra);
 
     if (u.role === 'employee' && u.adminId) {
+      await save(uid);
       await dropAuth(uid);
       await d.collection('users').doc(u.adminId).collection('employees').doc(uid).delete().catch(() => {});
       await purgeEmployee(u.adminId, uid, { name: u.name || '' });
@@ -660,6 +766,8 @@ router.delete('/:uid', async (req, res) => {
       const ids = new Set();
       (await userRef.collection('employees').select().get()).forEach(x => ids.add(x.id));
       (await d.collection('users').where('adminId', '==', uid).select().get()).forEach(x => ids.add(x.id));
+      for (const id of ids) await save(id, { withOwner: uid });
+      await save(uid);
       for (const id of ids) { await dropAuth(id); await recursive(d.collection('users').doc(id)); }
       await dropAuth(uid);
       await userRef.collection('ai').doc('usage').delete().catch(() => {});

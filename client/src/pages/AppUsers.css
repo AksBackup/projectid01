@@ -222,3 +222,14 @@
   .user-modal { padding: 16px; }
   .user-info-grid { grid-template-columns: 1fr; }
 }
+/* Actions column stays pinned to the right edge of the table, so View / Manage / Restrict / Delete are
+   always visible without scrolling sideways, however many columns there are. */
+.table-wrap th.sticky-actions,
+.table-wrap td.sticky-actions {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background: var(--surface);
+  box-shadow: -10px 0 10px -10px rgba(0, 0, 0, 0.6);
+}
+.table-wrap tbody tr:hover td.sticky-actions { background: var(--surface2, var(--surface)); }
