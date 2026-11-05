@@ -10,6 +10,7 @@ const NAV = [
   { to: '/users',         icon: '⬡',  label: 'App Users'     },
   { to: '/banners',       icon: '▣',  label: 'Banners'       },
   { to: '/pricing',       icon: '₹',  label: 'Pricing'       },
+  { to: '/app-info',      icon: 'ⓘ',  label: 'About App'     },
   { to: '/website-templates', icon: '🌐', label: 'Website Studio' },
   { to: '/app-templates', icon: '📱', label: 'App Studio' },
   { to: '/plan-gating',   icon: '🔐', label: 'Plan Gating'   },

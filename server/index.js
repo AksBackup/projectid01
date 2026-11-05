@@ -15,6 +15,7 @@ const deletedUsersRouter = require('./routes/deletedUsers');
 const bannersRouter     = require('./routes/banners');
 const planGatingRouter  = require('./routes/planGating');
 const pricingRouter     = require('./routes/pricing');
+const appInfoRouter     = require('./routes/appInfo');
 // notificationRoutes exports a FACTORY — (db, admin) => router — and must be
 // called with real arguments. The previous code passed the bare factory
 // function straight to app.use(), which Express would call as (req, res),
@@ -47,6 +48,7 @@ app.use('/api/deleted-users', deletedUsersRouter);
 app.use('/api/banners',     bannersRouter);
 app.use('/api/plan-gating', planGatingRouter);
 app.use('/api/pricing',     pricingRouter);
+app.use('/api/app-info',    appInfoRouter);
 app.use('/api/notifications', notificationRouter);
 app.use('/api/images-limits', ailimitRouter);
 app.use('/api/ai-models', aiModelRouter);
