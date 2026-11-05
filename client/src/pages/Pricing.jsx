@@ -4,8 +4,10 @@ import './Pricing.css';
 
 const PRICE_FIELDS = [
   { key: 'standard_monthly', label: 'Standard — Monthly',  icon: '◎', color: '#C8A96E' },
+  { key: 'standard_quarterly', label: 'Standard — Quarterly (3 months)', icon: '◎', color: '#C8A96E' },
   { key: 'standard_annual',  label: 'Standard — Annual',   icon: '◎', color: '#C8A96E' },
   { key: 'premium_monthly',  label: 'Premium — Monthly',   icon: '★', color: '#BF5AF2' },
+  { key: 'premium_quarterly', label: 'Premium — Quarterly (3 months)', icon: '★', color: '#BF5AF2' },
   { key: 'premium_annual',   label: 'Premium — Annual',    icon: '★', color: '#BF5AF2' },
   { key: 'token_pack_price', label: 'Token Pack',          icon: '⬡', color: '#0A84FF' },
   { key: 'website_trial_price',    label: 'Website Studio — Trial (3-4 pages)',    icon: '🌐', color: '#10B981' },
@@ -23,8 +25,10 @@ const PRICE_FIELDS = [
 const USD = { currency: '$', unit: 'USD', step: '0.01' };
 const PAYPAL_FIELDS = [
   { key: 'paypal_standard_monthly', label: 'Standard — Monthly',  icon: '◎', color: '#C8A96E', ...USD },
+  { key: 'paypal_standard_quarterly', label: 'Standard — Quarterly (3 months)', icon: '◎', color: '#C8A96E', ...USD },
   { key: 'paypal_standard_annual',  label: 'Standard — Annual',   icon: '◎', color: '#C8A96E', ...USD },
   { key: 'paypal_premium_monthly',  label: 'Premium — Monthly',   icon: '★', color: '#BF5AF2', ...USD },
+  { key: 'paypal_premium_quarterly', label: 'Premium — Quarterly (3 months)', icon: '★', color: '#BF5AF2', ...USD },
   { key: 'paypal_premium_annual',   label: 'Premium — Annual',    icon: '★', color: '#BF5AF2', ...USD },
   { key: 'paypal_token_pack_price', label: 'Add-on Token Pack — price per pack', icon: '⬡', color: '#0A84FF', ...USD },
   { key: 'paypal_token_pack_size',  label: 'Add-on Token Pack — tokens per pack', icon: '⬡', color: '#0A84FF', currency: '#', unit: 'tokens', step: '1' },
@@ -83,8 +87,10 @@ export default function Pricing() {
 
   const [prices,   setPrices]   = useState({
     standard_monthly: '',
+    standard_quarterly: '',
     standard_annual:  '',
     premium_monthly:  '',
+    premium_quarterly: '',
     premium_annual:   '',
     token_pack_price: '',
     website_trial_price:    '',

@@ -18,8 +18,10 @@ router.use(requireAuth);
 
 const PRICE_KEYS = [
   'standard_monthly',
+  'standard_quarterly',
   'standard_annual',
   'premium_monthly',
+  'premium_quarterly',
   'premium_annual',
   'token_pack_price',
   'website_trial_price',
@@ -32,8 +34,8 @@ const PRICE_KEYS = [
   'whatsapp_annual_price',
   // PayPal-only USD price list. The payment server (services/pricing.js getPaypalUsd) charges these when set
   // and falls back to converting the INR price above when a field is empty.
-  'paypal_standard_monthly', 'paypal_standard_annual',
-  'paypal_premium_monthly',  'paypal_premium_annual',
+  'paypal_standard_monthly', 'paypal_standard_quarterly', 'paypal_standard_annual',
+  'paypal_premium_monthly',  'paypal_premium_quarterly',  'paypal_premium_annual',
   'paypal_token_pack_price',
   'paypal_website_trial', 'paypal_website_standard', 'paypal_website_pro',
   'paypal_app_trial', 'paypal_app_standard', 'paypal_app_pro',

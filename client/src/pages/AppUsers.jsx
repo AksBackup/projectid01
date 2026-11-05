@@ -738,6 +738,7 @@ function PlanModal({ user, apiFetch, onClose, onSaved }) {
         <label style={label}>Billing cycle</label>
         <select className="input" value={cycle} onChange={e => setCycle(e.target.value)}>
           <option value="monthly">Monthly</option>
+          <option value="quarterly">Quarterly</option>
           <option value="annual">Annual</option>
         </select>
 

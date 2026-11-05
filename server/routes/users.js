@@ -240,7 +240,7 @@ router.use(requireAuth);
 
 const db = () => admin.firestore();
 const PLANS = ['basic', 'standard', 'premium'];
-const CYCLES = ['monthly', 'annual'];
+const CYCLES = ['monthly', 'quarterly', 'annual'];
 
 const TOKEN_FALLBACK = { basic_tokens_limit: 10000, standard_tokens_limit: 50000, premium_tokens_limit: 200000 };
 const IMAGE_FALLBACK = { basic_images: 0, standard_images: 20, premium_images: 100 };
