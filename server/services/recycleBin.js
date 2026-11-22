@@ -56,7 +56,8 @@ async function snapshotUser(db, admin, uid, by, { withOwner = '' } = {}) {
 
 /** What the panel shows (no profile contents). Newest first. */
 async function listBin(db) {
-  const snap = await db.collection(BIN).get();
+  // Newest first and capped — the bin only ever shows the latest entries, so there is no need to read all of it.
+  const snap = await db.collection(BIN).orderBy('deletedAt', 'desc').limit(300).get();
   const toMs = (t) => (t && typeof t.toDate === 'function' ? t.toDate().getTime() : 0);
   return snap.docs.map((d) => {
     const x = d.data();

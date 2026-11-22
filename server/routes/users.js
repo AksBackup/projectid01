@@ -235,8 +235,24 @@ const requireAuth = require('../middleware/auth');
 const admin = require('../firebase');
 const { purgeEmployee } = require('../services/employeeCleanup');
 const recycleBin = require('../services/recycleBin');
+const overview = require('../services/usersOverview');
 
 router.use(requireAuth);
+
+// Keep the shared users overview (services/usersOverview.js) in step with changes made through this panel:
+// a successful change to one login refreshes just that login's row; deleting a whole login drops the cache.
+router.use((req, res, next) => {
+  if (req.method === 'GET') return next();
+  const parts = req.path.split('/').filter(Boolean);
+  const uid = parts[0] || '';
+  const wholeUser = req.method === 'DELETE' && parts.length === 1;
+  res.on('finish', () => {
+    if (res.statusCode >= 400) return;
+    if (!uid || wholeUser) overview.invalidate();
+    else refreshCachedRow(uid);
+  });
+  next();
+});
 
 const db = () => admin.firestore();
 const PLANS = ['basic', 'standard', 'premium'];
@@ -463,41 +479,66 @@ router.get('/debug', async (req, res) => {
   res.json(results);
 });
 
+// Re-reads ONE login (about 4 reads) and swaps its row in the cached overview. Employees inherit their company's
+// plan, so changing a company's plan updates their rows when the cache next refreshes (or on "Refresh").
+async function refreshCachedRow(uid) {
+  if (!overview.has()) return;
+  try {
+    let authUser;
+    try { authUser = await admin.auth().getUser(uid); }
+    catch (e) { overview.invalidate(); return; }
+    overview.setRow(uid, await buildRow(uid, authUser, await getLimits(), new Map()));
+  } catch { overview.invalidate(); }
+}
+
+// Every login in Firebase Authentication, with its plan + usage. Built once and shared by the list and the stats
+// (services/usersOverview.js) — this is the expensive part (~2 Firestore reads per login).
+async function buildAllRows() {
+  let authList;
+  try { authList = await listAllAuthUsers(); }
+  catch (authErr) {
+    console.error('Firebase Auth listUsers failed:', authErr.message);
+    throw Object.assign(new Error(`Firebase Auth error: ${authErr.message}`), { authFailed: true });
+  }
+  if (!authList.users.length) return [];
+
+  const limits = await getLimits();
+  const ownerCache = new Map();
+  const rows = [];
+  const BATCH = 20;
+  for (let i = 0; i < authList.users.length; i += BATCH) {
+    await Promise.all(authList.users.slice(i, i + BATCH).map(async (au) => {
+      try { rows.push(await buildRow(au.uid, au, limits, ownerCache)); }
+      catch (e) {
+        console.warn(`Row build failed for ${au.uid}:`, e.message);
+        rows.push({
+          uid: au.uid, email: au.email || '', displayName: au.displayName || '', photoURL: au.photoURL || '',
+          disabled: !!au.disabled, createdAt: au.metadata.creationTime, lastSignIn: au.metadata.lastSignInTime,
+          name: au.displayName || '', orgName: '', role: 'user', hasProfile: false, orphan: true,
+          plan: 'basic', cycle: 'monthly', allocation: 0, tokensUsed: 0, tokensLeft: 0, addonLeft: 0,
+          usagePct: 0, lastReset: '', imagesUsed: 0, imageLimit: 0, restricted: false, restrictionReason: '',
+        });
+      }
+    }));
+  }
+  return rows;
+}
+
 // GET /api/users
 //   Every login in Firebase Authentication is listed. Ones with no app profile (or "employees" whose company /
 //   employee record is gone) are flagged `orphan` so the panel can label them — they stay fully manageable
 //   (view, restrict, delete, assign a plan). ?hideLeftovers=1 hides the flagged ones.
+//   Served from the shared overview (cached for a few minutes); ?fresh=1 (the Refresh button) rebuilds it.
 router.get('/', async (req, res) => {
   try {
     const hideLeftovers = req.query.hideLeftovers === '1';
-    let authList;
-    try { authList = await listAllAuthUsers(); }
-    catch (authErr) {
-      console.error('Firebase Auth listUsers failed:', authErr.message);
-      return res.status(500).json({ error: `Firebase Auth error: ${authErr.message}` });
+    let entry;
+    try { entry = await overview.get(buildAllRows, { fresh: req.query.fresh === '1' }); }
+    catch (err) {
+      if (err.authFailed) return res.status(500).json({ error: err.message });
+      throw err;
     }
-    if (!authList.users.length) return res.json({ users: [], total: 0, orphanCount: 0 });
-
-    const limits = await getLimits();
-    const ownerCache = new Map();
-    const rows = [];
-    const BATCH = 20;
-    for (let i = 0; i < authList.users.length; i += BATCH) {
-      await Promise.all(authList.users.slice(i, i + BATCH).map(async (au) => {
-        try { rows.push(await buildRow(au.uid, au, limits, ownerCache)); }
-        catch (e) {
-          console.warn(`Row build failed for ${au.uid}:`, e.message);
-          rows.push({
-            uid: au.uid, email: au.email || '', displayName: au.displayName || '', photoURL: au.photoURL || '',
-            disabled: !!au.disabled, createdAt: au.metadata.creationTime, lastSignIn: au.metadata.lastSignInTime,
-            name: au.displayName || '', orgName: '', role: 'user', hasProfile: false, orphan: true,
-            plan: 'basic', cycle: 'monthly', allocation: 0, tokensUsed: 0, tokensLeft: 0, addonLeft: 0,
-            usagePct: 0, lastReset: '', imagesUsed: 0, imageLimit: 0, restricted: false, restrictionReason: '',
-          });
-        }
-      }));
-    }
-
+    const rows = entry.rows;
     const orphanCount = rows.filter(r => r.orphan).length;
     const users = rows
       .filter(r => !hideLeftovers || !r.orphan)
@@ -508,7 +549,7 @@ router.get('/', async (req, res) => {
       (RANK[a.plan] ?? 3) - (RANK[b.plan] ?? 3) ||
       new Date(b.createdAt) - new Date(a.createdAt));
 
-    res.json({ users, total: users.length, orphanCount });
+    res.json({ users, total: users.length, orphanCount, cachedAt: new Date(entry.at).toISOString() });
   } catch (err) {
     console.error('Users route error:', err);
     res.status(500).json({ error: err.message });
@@ -516,30 +557,23 @@ router.get('/', async (req, res) => {
 });
 
 // GET /api/users/stats  (orphans and employees are not customers, so they are not counted)
+//   Computed from the same shared overview as the list — no separate pass over every login.
 router.get('/stats', async (req, res) => {
   try {
-    let authList;
-    try { authList = await listAllAuthUsers(); }
-    catch (authErr) { return res.json({ total: 0, basic: 0, standard: 0, premium: 0, mrr: 0, totalTokensUsed: 0 }); }
-
+    let entry;
+    try { entry = await overview.get(buildAllRows, { fresh: req.query.fresh === '1' }); }
+    catch (err) {
+      if (err.authFailed) return res.json({ total: 0, basic: 0, standard: 0, premium: 0, mrr: 0, totalTokensUsed: 0 });
+      throw err;
+    }
     let basic = 0, standard = 0, premium = 0, totalTokensUsed = 0, total = 0;
-    const BATCH = 20;
-    for (let i = 0; i < authList.users.length; i += BATCH) {
-      await Promise.all(authList.users.slice(i, i + BATCH).map(async (au) => {
-        try {
-          const snap = await db().collection('users').doc(au.uid).get();
-          if (!snap.exists) return;                         // leftover login
-          const u = snap.data();
-          if (u.role === 'employee') return;                // belongs to a company, not a customer
-          total++;
-          const sub = effectiveSub(u);
-          if (sub.plan === 'premium') premium++;
-          else if (sub.plan === 'standard') standard++;
-          else basic++;
-          const ai = (await db().collection('users').doc(au.uid).collection('ai').doc('usage').get()).data() || {};
-          totalTokensUsed += ai.tokensUsedThisMonth ?? ai.tokensUsedToday ?? 0;
-        } catch { basic++; total++; }
-      }));
+    for (const r of entry.rows) {
+      if (!r.hasProfile || r.role === 'employee') continue;   // leftover login / belongs to a company, not a customer
+      total++;
+      if (r.plan === 'premium') premium++;
+      else if (r.plan === 'standard') standard++;
+      else basic++;
+      totalTokensUsed += r.tokensUsed || 0;
     }
     res.json({ total, basic, standard, premium, mrr: (standard * 499) + (premium * 999), totalTokensUsed });
   } catch (err) {

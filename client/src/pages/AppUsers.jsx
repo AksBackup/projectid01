@@ -219,10 +219,12 @@ export default function AppUsers() {
   const [planUser, setPlanUser] = useState(null);              // user whose plan is being edited
   const [showDeleted, setShowDeleted] = useState(false);       // "Recently deleted" safety-net screen
 
-  const load = useCallback(async () => {
+  // The server keeps the user list for a few minutes (it costs about two database reads per login to build);
+  // `fresh` — the Refresh button — makes it read everything again.
+  const load = useCallback(async (fresh = false) => {
     setLoading(true);
     try {
-      const res = await apiFetch('/api/users');
+      const res = await apiFetch(fresh === true ? '/api/users?fresh=1' : '/api/users');
       const d = await res.json();
       setUsers(d.users || []);
       setTotal(d.total || 0);
@@ -335,7 +337,7 @@ export default function AppUsers() {
           <h1 className="page-title">App Users</h1>
           <p className="page-sub">{total} registered users on Firebase</p>
         </div>
-        <button className="btn btn-ghost btn-sm" onClick={load}>↻ Refresh</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => load(true)}>↻ Refresh</button>
         <button className="btn btn-ghost btn-sm" onClick={() => setShowDeleted(true)}>🗑 Recently deleted</button>
       </div>
 

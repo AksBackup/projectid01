@@ -4,8 +4,16 @@ const router = express.Router();
 const requireAuth = require('../middleware/auth');
 const admin = require('../firebase');
 const bin = require('../services/recycleBin');
+const overview = require('../services/usersOverview');
 
 router.use(requireAuth);
+
+// Restoring or purging an account changes the users overview — drop the cached copy after any successful change.
+router.use((req, res, next) => {
+  if (req.method !== 'GET') res.on('finish', () => { if (res.statusCode < 400) overview.invalidate(); });
+  next();
+});
+
 const db = () => admin.firestore();
 const fail = (res, err) => {
   if (err instanceof bin.BinError) return res.status(err.status).json({ error: err.message });
