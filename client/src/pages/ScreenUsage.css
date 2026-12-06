@@ -1,0 +1,28 @@
+.su-page { max-width: 1100px; }
+.su-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1.25rem; }
+.su-head h1 { font-size: 1.5rem; font-weight: 800; }
+.su-head p { color: var(--text-2); font-size: 0.85rem; margin-top: 4px; max-width: 640px; line-height: 1.5; }
+.su-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 1rem; }
+.su-tab { background: var(--surface); border: 1px solid var(--border); color: var(--text-2); padding: 7px 14px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+.su-tab.on { background: rgba(200,169,110,0.14); border-color: var(--border-gold); color: var(--gold); }
+.su-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 1rem; }
+.su-card { padding: 1rem 1.2rem; }
+.su-card-v { font-size: 1.35rem; font-weight: 800; color: var(--gold); }
+.su-card-l { font-size: 0.75rem; color: var(--text-2); margin-top: 4px; }
+.su-empty { color: var(--text-2); text-align: center; padding: 2rem; display: flex; gap: 10px; align-items: center; justify-content: center; font-size: 0.88rem; line-height: 1.5; }
+.su-table-wrap { padding: 0.5rem 1rem; overflow-x: auto; }
+.su-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; min-width: 780px; }
+.su-table th { text-align: left; font-size: 0.7rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); padding: 10px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.su-table td { padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; white-space: nowrap; }
+.su-table tr:last-child td { border-bottom: 0; }
+.su-rank { color: var(--text-3); width: 28px; }
+.su-name { font-weight: 700; }
+.su-key { display: block; font-family: var(--mono); font-size: 0.68rem; color: var(--text-3); font-weight: 400; margin-top: 2px; }
+.su-share { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+.su-share span { color: var(--text-2); font-size: 0.75rem; width: 32px; }
+.su-bar { flex: 1; height: 7px; background: var(--surface2); border-radius: 4px; overflow: hidden; }
+.su-bar div { height: 100%; background: var(--gold); border-radius: 4px; }
+.su-note { color: var(--text-3); font-size: 0.68rem; }
+.su-up { color: var(--success); font-weight: 700; } .su-down { color: var(--danger); font-weight: 700; } .su-flat { color: var(--text-3); }
+.su-foot { color: var(--text-3); font-size: 0.74rem; margin-top: 10px; line-height: 1.5; }
+@media (max-width: 640px) { .su-head { flex-direction: column; } }

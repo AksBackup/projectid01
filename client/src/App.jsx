@@ -8,6 +8,7 @@ import Subscribers from './pages/Subscribers.jsx';
 import AppUsers    from './pages/AppUsers.jsx';
 import Banners     from './pages/Banners.jsx';
 import PlanGating  from './pages/PlanGating.jsx';
+import ScreenUsage from './pages/ScreenUsage.jsx';
 import Pricing       from './pages/Pricing.jsx';
 import AppInfo       from './pages/AppInfo.jsx';
 import WebsiteTemplates from './pages/WebsiteTemplates.jsx';
@@ -41,6 +42,7 @@ function AppRoutes() {
         <Route path="users"     element={<AppUsers />}    />
         <Route path="banners"       element={<Banners />}       />
         <Route path="plan-gating"   element={<PlanGating />}    />
+        <Route path="screen-usage"  element={<ScreenUsage />}   />
         <Route path="pricing"       element={<Pricing />}       />
         <Route path="app-info"      element={<AppInfo />}       />
         <Route path="website-templates" element={<WebsiteTemplates />} />

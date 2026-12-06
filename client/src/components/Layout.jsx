@@ -14,6 +14,7 @@ const NAV = [
   { to: '/website-templates', icon: '🌐', label: 'Website Studio' },
   { to: '/app-templates', icon: '📱', label: 'App Studio' },
   { to: '/plan-gating',   icon: '🔐', label: 'Plan Gating'   },
+  { to: '/screen-usage',  icon: '📈', label: 'Screen Usage'  },
   { to: '/notifications', icon: '🔔', label: 'Notifications' },
   { to: '/ai-limits',      icon: '', label: 'AI image Limit'      },
   { to: '/ai-models',     icon: '🤖', label: 'AI Models'     },

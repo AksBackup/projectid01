@@ -47,6 +47,9 @@ const LIMITS = [
   { key: 'max_employees_basic',       label: 'Max employees',      plan: 'basic',    icon: '🪪' },
   { key: 'max_employees_standard',    label: 'Max employees',      plan: 'standard', icon: '🪪' },
   { key: 'max_employees_premium',     label: 'Max employees',      plan: 'premium',  icon: '🪪' },
+  { key: 'max_leads_basic',           label: 'Max leads',          plan: 'basic',    icon: '🎯' },
+  { key: 'max_leads_standard',        label: 'Max leads',          plan: 'standard', icon: '🎯' },
+  { key: 'max_leads_premium',         label: 'Max leads',          plan: 'premium',  icon: '🎯' },
   { key: 'max_integrations_basic',    label: 'Max integrations',   plan: 'basic',    icon: '🔌' },
   { key: 'max_integrations_standard', label: 'Max integrations',   plan: 'standard', icon: '🔌' },
   { key: 'max_integrations_premium',  label: 'Max integrations',   plan: 'premium',  icon: '🔌' },
@@ -351,6 +354,19 @@ export default function PlanGating() {
             <div className="pg-limits-section-title">🪪 Team Members (Employees)</div>
             <p className="pg-limits-hint">Max number of employees a user can add on each plan. -1 = unlimited.</p>
             {LIMITS.filter(l => l.key.startsWith('max_employees')).map(l => (
+              <LimitInput key={l.key} {...l}
+                value={limits[l.key] ?? 0}
+                onChange={v => setLimits(lm => ({ ...lm, [l.key]: v }))}
+                disabled={saving}
+              />
+            ))}
+          </div>
+
+          {/* Leads */}
+          <div className="card">
+            <div className="pg-limits-section-title">🎯 Leads</div>
+            <p className="pg-limits-hint">Max number of leads a company can hold on each plan. Imports stop at the limit and tell the user how many were skipped. -1 = unlimited.</p>
+            {LIMITS.filter(l => l.key.startsWith('max_leads')).map(l => (
               <LimitInput key={l.key} {...l}
                 value={limits[l.key] ?? 0}
                 onChange={v => setLimits(lm => ({ ...lm, [l.key]: v }))}

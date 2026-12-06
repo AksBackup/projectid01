@@ -14,6 +14,7 @@ const usersRouter       = require('./routes/users');
 const deletedUsersRouter = require('./routes/deletedUsers');
 const bannersRouter     = require('./routes/banners');
 const planGatingRouter  = require('./routes/planGating');
+const screenUsageRouter = require('./routes/screenUsage');
 const pricingRouter     = require('./routes/pricing');
 const appInfoRouter     = require('./routes/appInfo');
 // notificationRoutes exports a FACTORY — (db, admin) => router — and must be
@@ -47,6 +48,7 @@ app.use('/api/users',       usersRouter);
 app.use('/api/deleted-users', deletedUsersRouter);
 app.use('/api/banners',     bannersRouter);
 app.use('/api/plan-gating', planGatingRouter);
+app.use('/api/screen-usage', screenUsageRouter);
 app.use('/api/pricing',     pricingRouter);
 app.use('/api/app-info',    appInfoRouter);
 app.use('/api/notifications', notificationRouter);
